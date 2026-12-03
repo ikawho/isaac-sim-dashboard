@@ -1,5 +1,6 @@
 """Routes /me and /admin/* - user and instance management for the 'admins' group."""
 import os
+import secrets
 
 import boto3
 from botocore.exceptions import ClientError
@@ -11,6 +12,19 @@ POOL = os.environ["USER_POOL_ID"]
 BUCKET = os.environ["FILES_BUCKET"]
 cognito = boto3.client("cognito-idp")
 s3 = boto3.client("s3")
+
+
+# Registration code in the invite email (Cognito's "temporary password"). Cognito's own ones contain
+# punctuation such as "," or ")", which is hard to copy. These have letters and digits only, without
+# look-alikes (0/O, 1/l/I), and meet the password policy: 12 characters, upper, lower, digit.
+UPPER, LOWER, DIGITS = "ABCDEFGHJKLMNPQRSTUVWXYZ", "abcdefghijkmnpqrstuvwxyz", "23456789"
+
+
+def _registration_code(length=12):
+    while True:
+        code = "".join(secrets.choice(UPPER + LOWER + DIGITS) for _ in range(length))
+        if any(c in UPPER for c in code) and any(c in LOWER for c in code) and any(c in DIGITS for c in code):
+            return code
 
 
 def _attr(user, name):
@@ -73,6 +87,7 @@ def _handle(event):
         try:
             u = cognito.admin_create_user(
                 UserPoolId=POOL, Username=email, DesiredDeliveryMediums=["EMAIL"],
+                TemporaryPassword=_registration_code(),
                 UserAttributes=[{"Name": "email", "Value": email}, {"Name": "email_verified", "Value": "true"}])
         except cognito.exceptions.UsernameExistsException:
             raise ApiError(409, "This email address is already registered.")

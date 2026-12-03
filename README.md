@@ -1,13 +1,17 @@
-# Isaac Sim Dashboard v1.2
+# Isaac Sim Dashboard v1.3
 
 Isaac Sim Dashboard is a web page where each user signs in and starts their own cloud GPU machine running NVIDIA Isaac Sim with one click. Isaac Sim then runs in a browser tab, streamed from the machine. Use it when you need Isaac Sim but don't have a suitable NVIDIA RTX workstation, or when several people need their own Isaac Sim without sharing one computer. Every user gets private file storage that appears inside Isaac Sim, and administrators can invite users and see every machine. The whole setup lives in your own AWS account. You install it with one command and remove it with one command, both run from AWS CloudShell, a terminal in the browser that comes with every AWS account.
 
-## What's new in v1.2
+## What's new in v1.3
 
-- **German and English.** The dashboard opens in German; the flags at the top right switch to English and back.
-- **Two-click delete.** Every **Delete** button asks for a second click instead of a browser pop-up, so deleting works inside OLAT too.
-- **Automatic repair of the "S3 Bucket does not exist" error.** `./isaac.sh up` recreates SAM's upload bucket when it was deleted.
-- **Phone layout.** The dashboard no longer scrolls sideways on phones.
+- **File manager in My files.** Create folders, rename, move and delete files and folders, select several items at once, upload whole folders by dragging them onto the drop zone, and see how much storage you use.
+- **Live two-way sync with Isaac Sim.** My files and `/workspace` are synced in both directions about every 30 seconds. Deleting a file in Isaac Sim now also deletes it from My files.
+- **Each machine reaches only its owner's files.** Code running in Isaac Sim can no longer read other users' files.
+- **Light and dark theme.** The sun and moon buttons at the top right switch the theme.
+- **New invitation email.** It shows the username and a **registration code** that is easy to copy.
+- **`./isaac.sh down` removes everything** the dashboard left in the AWS account.
+
+**Updating from v1.2:** delete all machines **before** you run `./isaac.sh up`; see [Updating and removing](#updating-and-removing).
 
 All changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
@@ -42,10 +46,10 @@ The first install takes about 5–10 minutes. It ends with output like this:
 
 ```
 ==> Done. Dashboard: https://example.cloudfront.net/
-==> The first admin (your@email.com) receives a temporary password by email.
+==> The first admin (your@email.com) receives a registration code by email.
 ```
 
-**4. Sign in.** Open the dashboard URL and sign in with your email address and the temporary password from the email, which comes from `no-reply@verificationemail.com`. You must set a new password on first sign-in: at least 12 characters, with upper case, lower case and a number.
+**4. Sign in.** Open the dashboard URL and sign in with your email address and enter the **registration code** from the email as the password. The email comes from `no-reply@verificationemail.com`. You must set a new password on first sign-in: at least 12 characters, with upper case, lower case and a number.
 
 If the email doesn't arrive (university and company mail servers often filter this sender), set a password yourself in CloudShell:
 
@@ -77,11 +81,23 @@ aws cognito-idp admin-set-user-password --user-pool-id <POOL_ID> --username <ADM
 | **Delete machine** | Removes the machine and its disk. Your files are kept. The next start is a full 20–30 minute first start again. Click twice: the first click turns the button red, the second deletes. | Nothing |
 | **Allow my current IP** | The stream only works from the internet address you started the machine from. Click this after changing networks, for example to another Wi-Fi or a VPN. | – |
 
-Files you upload under **My files** appear in Isaac Sim in the folder `/workspace`. What you save there is copied back every 2 minutes and when the machine stops. Running machines are stopped automatically after 8 hours, so a forgotten machine doesn't keep costing money.
+**My files** is a small file manager for your private storage, which appears in Isaac Sim as the folder `/workspace`:
+
+- Upload files with **Upload files** or by dragging them onto the drop zone. Upload whole folders, including empty subfolders, by dragging them onto the drop zone. They go into the folder you have open.
+- Create folders, open them with a click, and go back with the path above the list (`/workspace / scenes / ...`).
+- Rename, download and delete with the small buttons in each row. Deleting a folder deletes everything in it.
+- Tick several items to move or delete them together, or drag items onto a folder or onto a part of the path.
+- The total size and number of files are shown next to the title.
+
+While your machine runs, **My files** and `/workspace` are synced in both directions about every 30 seconds. Uploads, new folders, moves and deletions in the dashboard appear in Isaac Sim, and what you save, move or delete in `/workspace` appears in the dashboard; the list refreshes itself every 30 seconds while the machine runs, or click **Refresh**. **Deleting a file in Isaac Sim also deletes it from My files.** If a file was changed on both sides within the same 30 seconds, the newer version keeps the name and the other one is kept as `<name>.conflict1`. The hidden file `.isaac-sync` in `/workspace` keeps the sync running; leave it there.
+
+Running machines are stopped automatically after 8 hours, so a forgotten machine doesn't keep costing money.
 
 Administrators see an extra **Admin** tab (**Verwaltung** in German), where they can invite users by email, make other users admins, disable accounts, and stop or delete any machine.
 
 Every **Delete** button, for files, your machine and in the Admin tab, asks for a second click instead of opening a browser pop-up, because pop-ups don't appear when the dashboard is embedded in OLAT. If you don't click again within 5 seconds, nothing is deleted.
+
+The dashboard starts in light mode. The sun and moon buttons at the top right, left of the flags, switch between the light and the dark theme; the browser remembers the choice.
 
 The dashboard is in German by default. Use the German and UK flags at the top right to switch between German and English; the browser remembers the choice. Only the dashboard itself is translated. Status details and error messages sent by the server, the boot log, emails and everything in CloudShell stay in English.
 
@@ -106,6 +122,10 @@ When you update from v1.0, the dashboard gets its own sign-in form instead of Co
 
 When you update from v1.1, nobody has to sign in again. Reload the dashboard once (Ctrl+Shift+R) so the browser loads the new files; it then opens in German.
 
+When you update from v1.2, all machines have to be recreated once, because new machines get their file access in a new, safer way (each machine can only reach its owner's files). **Before** running `./isaac.sh up`, delete all machines: in the **Admin** tab click **Delete** for each machine, or ask every user to click **Delete machine**. Stored files are kept, and a running machine copies its last changes to the storage first. After the update, users click **Start machine** to get a new one.
+
+If you update first, machines from v1.2 or older lose access to the storage at once: a running one can no longer copy its changes (changes made since its last copy, at most about 2 minutes earlier, are lost when it is deleted), and a stopped one can't be started; the dashboard then asks to delete it.
+
 All changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 Show the installation status and all machines:
@@ -118,6 +138,19 @@ Remove **everything**, including all users, all machines and all stored files. Y
 
 ```bash
 ./isaac.sh down
+```
+
+`down` leaves nothing of the dashboard in the region. Besides the stack itself (users, website, API, network, both S3 buckets with all files) and all machines with their disks and security groups, it also deletes:
+
+- the CloudWatch log groups of the dashboard's Lambda functions, which AWS creates outside the stack;
+- SAM's helper stack `aws-sam-cli-managed-default` with its upload bucket, which `./isaac.sh up` created on the first install. It is shared by all SAM projects in the region, so `down` keeps it, with a message, if another SAM project there still uses it.
+
+If you removed the dashboard with an older version, these two were left behind. Run `./isaac.sh down` again with the current version: when the stack no longer exists, it removes only these leftovers.
+
+Only the project folder and ZIP in your CloudShell home directory stay. Remove them with:
+
+```bash
+cd ~ && rm -rf ~/isaac-sim-dashboard ~/isaac-sim-dashboard.zip
 ```
 
 To stop a single machine, use **Stop machine** in the dashboard, not `down`.
@@ -173,6 +206,9 @@ FRAME_ANCESTORS="https://olat.vcrp.de https://lms.example.org" ./isaac.sh up
 | **Start failed – vCPU quota** | Request a higher GPU quota (see Prerequisites). |
 | A setup step takes very long, or **Start failed** with "see boot log" | Open **Boot log** under the status. It shows the machine's setup output, updated every 15 seconds. The last lines usually show the error. |
 | Isaac Sim tab opens but stays black | Click **Allow my current IP**, then reload the Isaac Sim tab. |
+| A file deleted or moved in **My files** comes back | The machine was created with v1.2 or older, which copies files back one way. Delete the machine once and start it again; your files are kept. |
+| **This machine was set up by an older version of the dashboard and can't reach your files anymore** | The machine was created with v1.2 or older. Click **Delete machine**, then **Start machine**; your stored files are kept. |
+| Files don't appear in `/workspace` (or in **My files**) after a minute | On the machine, run `sudo journalctl -u isaac-sync --since -10min` to see the sync's messages. |
 
 If the boot log isn't enough, you can open a terminal on the machine from CloudShell. SSH isn't needed. First list the IDs of the running machines, then connect to one:
 
@@ -194,19 +230,24 @@ isaac-sim-dashboard/
 ├── src/                Server code runs on AWS Lambda (Python 3.12)
 │   ├── instance.py     Start / stop / delete your own machine, boot log
 │   ├── ec2ops.py       GPU machine logic: capacity search, fallbacks, firewall per user, status
-│   ├── files.py        Your private file storage (upload/download links)
+│   ├── files.py        Your private file storage: list, upload/download links, folders, move, delete
+│   ├── credentials.py  Gives each GPU machine short-lived storage keys for its owner's files only
 │   ├── admin.py        Admin tab: users and all machines
 │   ├── autostop.py     Runs every 15 minutes, stops machines after MAX_SESSION_HOURS
 │   ├── common.py       Shared helpers (login check, error responses)
-│   └── userdata.sh     Setup script that runs on each GPU machine: installs Docker,
-│                       downloads Isaac Sim, builds the web viewer, syncs your files
+│   └── userdata.sh     Setup script that runs on each GPU machine: installs Docker and rclone,
+│                       downloads Isaac Sim, builds the web viewer, syncs /workspace with S3
+├── tests/              Checks for maintainers (see "Checking the file access" below)
 └── frontend/           The dashboard web page (plain HTML/CSS/JavaScript, no build step)
     ├── index.html
     ├── app.js
+    ├── i18n.js         All dashboard texts in German and English
     └── styles.css
 ```
 
-How the parts fit together: the dashboard page is served through CloudFront and calls an API. The API checks your login (Amazon Cognito) and runs the Python functions in `src/`. When you click **Start machine**, those functions create a GPU machine (Amazon EC2) from the AWS Deep Learning AMI and pass it `userdata.sh`. The machine runs Isaac Sim and NVIDIA's web viewer in Docker, and streams to your browser over WebRTC. Its firewall only lets in your own IP address. Your files are stored in Amazon S3. To call the API from your own scripts, see [API.md](API.md).
+How the parts fit together: the dashboard page is served through CloudFront and calls an API. The API checks your login (Amazon Cognito) and runs the Python functions in `src/`. When you click **Start machine**, those functions create a GPU machine (Amazon EC2) from the AWS Deep Learning AMI and pass it `userdata.sh`. The machine runs Isaac Sim and NVIDIA's web viewer in Docker, and streams to your browser over WebRTC. Its firewall only lets in your own IP address. Your files are stored in Amazon S3; on the machine, rclone keeps `/workspace` and your S3 folder in sync in both directions. To call the API from your own scripts, see [API.md](API.md).
+
+**Who can reach the files.** Users can run their own Python code in Isaac Sim, so everything the machine may do, its user may do. The machine's own AWS role therefore has no storage rights at all. It may only ask `credentials.py` for keys. That function checks which machine is asking (AWS confirms this from the signed request; the machine can't fake it), reads the machine's owner from its tags, and returns keys that work for 15 minutes and only for that owner's folder `users/<owner>/` and the machine's own status files. Code on one user's machine can't list, read, change or delete another user's files. Nothing is created per user, so there is nothing extra to clean up when a machine or user is deleted.
 
 **Key dependencies:**
 - **Tools**, preinstalled in CloudShell: AWS CLI v2, AWS SAM CLI.
@@ -215,7 +256,22 @@ How the parts fit together: the dashboard page is served through CloudFront and 
   - AWS Deep Learning Base AMI (Ubuntu 22.04, NVIDIA driver)
   - Docker with the NVIDIA Container Toolkit
   - The NVIDIA Isaac Sim container `nvcr.io/nvidia/isaac-sim`
+  - [rclone](https://rclone.org) (`rclone bisync`) for the two-way sync of `/workspace` with S3
   - NVIDIA's WebRTC web viewer, built from the [isaac-sim/IsaacSim](https://github.com/isaac-sim/IsaacSim) repository
+
+## Checking the file access (maintainers)
+
+Two checks in `tests/` show that a machine only reaches its owner's files:
+
+- `tests/test_credentials.py` runs offline with [moto](https://github.com/getmoto/moto), a fake AWS. It checks that `credentials.py` gives keys only to a machine of this installation, only while it runs or stops, and always limited to the owner's folder, and that the machine's helper signs its request correctly.
+  ```bash
+  pip install -r tests/requirements.txt && python -m pytest tests
+  ```
+- `tests/simulate_policies.py` asks AWS's IAM policy simulator to evaluate the real policies from `template.yaml` and `credentials.py`. It lists each action on the own folder, another user's folder and the status files as allowed or denied, and fails if any result is unexpected. It needs AWS credentials (for example in CloudShell, after `pip install pyyaml`) and creates nothing.
+  If your role may not use the simulator (like the `IsaacSimDeveloper` SSO role), the script uses IAM Access Analyzer instead. That one can't take request details such as the folder being listed, so it skips the listing and Lambda-invoke checks and says so. The listing rule is still checked by `test_credentials.py`.
+  ```bash
+  python3 tests/simulate_policies.py
+  ```
 
 ## Releasing a new version (maintainers)
 

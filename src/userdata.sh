@@ -10,6 +10,76 @@ BUCKET="__BUCKET__"
 REGION="__REGION__"
 IMAGE="__IMAGE__"
 EOF
+# rclone (workspace <-> S3 sync) is configured only through environment variables;
+# it gets its keys from creds.py (below), no long-lived keys are stored on the machine.
+# NO_CHECK_BUCKET: the bucket exists, and the role may not create buckets (rclone would try on mkdir).
+# DIRECTORY_MARKERS: empty folders are kept as "folder/" objects, as the dashboard does.
+cat >> /opt/isaac/env <<'EOF'
+export RCLONE_CONFIG_S3_TYPE=s3 RCLONE_CONFIG_S3_PROVIDER=AWS RCLONE_CONFIG_S3_ENV_AUTH=true
+export RCLONE_CONFIG_S3_REGION="$REGION" RCLONE_CONFIG_S3_DIRECTORY_MARKERS=true RCLONE_CONFIG_S3_NO_CHECK_BUCKET=true
+export RCLONE_CONFIG=/dev/null   # no config file, only the variables above
+export AWS_CONFIG_FILE=/opt/isaac/aws-config AWS_SDK_LOAD_CONFIG=1   # S3 keys from creds.py (aws CLI, rclone)
+EOF
+
+# ---------------------------------------------------------------- S3 keys for this machine
+# The machine's role has no S3 rights (users can run code here). creds.py asks the dashboard's
+# credential broker (src/credentials.py) for 15-minute keys that fit only users/<owner>/ and this
+# machine's _status files. The AWS CLI and rclone run it by themselves ("credential_process").
+cat > /opt/isaac/aws-config <<'EOF'
+[default]
+region = __REGION__
+credential_process = /usr/bin/python3 /opt/isaac/creds.py
+EOF
+cat > /opt/isaac/creds.py <<'CREDS'
+import datetime, hashlib, hmac, json, os, sys, time, urllib.parse, urllib.request
+URL, REGION, CACHE = "__CREDENTIALS_URL__", "__REGION__", "/run/isaac-creds.json"
+def get(url, headers={}, method="GET"):
+    for n in range(4):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers, method=method), timeout=10) as r:
+                return r.read().decode()
+        except Exception as e:
+            err = e; time.sleep(2 ** n)
+    sys.exit(f"creds.py: {url}: {err}")
+def role_keys():  # instance role keys from the metadata service (IMDSv2)
+    md = "http://169.254.169.254/latest/"
+    h = {"X-aws-ec2-metadata-token": get(md + "api/token", {"X-aws-ec2-metadata-token-ttl-seconds": "300"}, "PUT")}
+    role = get(md + "meta-data/iam/security-credentials/", h).split()[0]
+    return json.loads(get(md + "meta-data/iam/security-credentials/" + role, h))
+def signed(url, k, now):  # AWS Signature V4 for a GET without body, service "lambda"
+    host, path = urllib.parse.urlsplit(url).netloc, urllib.parse.urlsplit(url).path or "/"
+    t, d = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
+    hd = {"host": host, "x-amz-date": t, "x-amz-security-token": k["Token"]}
+    names = ";".join(sorted(hd))
+    req = "\n".join(["GET", path, "", *(f"{n}:{hd[n]}" for n in sorted(hd)), "", names, hashlib.sha256(b"").hexdigest()])
+    scope = f"{d}/{REGION}/lambda/aws4_request"
+    key = ("AWS4" + k["SecretAccessKey"]).encode()
+    for part in (d, REGION, "lambda", "aws4_request"):
+        key = hmac.new(key, part.encode(), hashlib.sha256).digest()
+    sig = hmac.new(key, "\n".join(["AWS4-HMAC-SHA256", t, scope, hashlib.sha256(req.encode()).hexdigest()]).encode(), hashlib.sha256).hexdigest()
+    hd["Authorization"] = f"AWS4-HMAC-SHA256 Credential={k['AccessKeyId']}/{scope}, SignedHeaders={names}, Signature={sig}"
+    del hd["host"]
+    return hd
+def valid(c):  # still valid for at least 5 minutes?
+    return datetime.datetime.fromisoformat(c["Expiration"]).timestamp() - time.time() > 300
+if __name__ == "__main__":
+    try:
+        with open(CACHE) as f:
+            c = json.load(f)
+        if valid(c):
+            sys.exit(print(json.dumps(c)))
+    except (OSError, ValueError, KeyError):
+        pass
+    out = get(URL, signed(URL, role_keys(), datetime.datetime.now(datetime.timezone.utc)))
+    try:  # cache for the next calls (root only)
+        tmp = f"{CACHE}.{os.getpid()}"
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            f.write(out)
+        os.replace(tmp, CACHE)
+    except OSError:
+        pass
+    print(out)
+CREDS
 
 # ---------------------------------------------------------------- Boot script
 cat > /opt/isaac/boot.sh <<'BOOT'
@@ -55,7 +125,18 @@ if [ ! -f /opt/isaac/.installed ]; then
 
   status setup "Installing packages (apt)"
   timeout 1200 $APT update || true
-  timeout 1200 $APT install git acl jq curl ca-certificates || fail "apt-get install failed"
+  timeout 1200 $APT install git acl jq curl ca-certificates unzip || fail "apt-get install failed"
+
+  # rclone, pinned, for the two-way sync of the workspace folder with S3 (sync.sh)
+  status setup "Installing rclone"
+  RCLONE_VER=v1.69.1
+  RCLONE_ZIP="rclone-$RCLONE_VER-linux-$(dpkg --print-architecture).zip"
+  ( set -e; cd /tmp
+    curl -fsSLO "https://downloads.rclone.org/$RCLONE_VER/$RCLONE_ZIP"
+    curl -fsSL "https://downloads.rclone.org/$RCLONE_VER/SHA256SUMS" | grep " $RCLONE_ZIP\$" | sha256sum -c -
+    unzip -oq "$RCLONE_ZIP"
+    install -m 755 "${RCLONE_ZIP%.zip}/rclone" /usr/local/bin/rclone
+    rm -rf "$RCLONE_ZIP" "${RCLONE_ZIP%.zip}" ) || fail "rclone installation failed"
 
   # Docker (normally present in the Deep Learning AMI)
   if ! command -v docker >/dev/null; then
@@ -109,8 +190,8 @@ status pulling "Downloading Isaac Sim container (about 20 GB on first start)"
 timeout 3600 docker pull "$IMAGE" || fail "docker pull $IMAGE failed"
 
 status syncing "Syncing your files from S3"
-aws s3 sync "s3://$BUCKET/users/$OWNER/" "$WS/" --only-show-errors || true
-setfacl -R -m u:1234:rwx "$WS" || true
+/opt/isaac/sync.sh --wait || true
+setfacl -R -m u:1234:rwX "$WS" || true
 
 # Extra mount: ~/workspace -> /workspace in the Isaac Sim container
 export ISAACSIM_HOST="$PUBLIC_IP" ISAAC_SIM_IMAGE="$IMAGE" ACCEPT_EULA=Y
@@ -161,15 +242,61 @@ docker logs --tail 80 "$CID" 2>&1
 fail "Isaac Sim was not ready within 90 minutes"
 BOOT
 
-# ---------------------------------------------------------------- Sync back to S3
-cat > /opt/isaac/sync-up.sh <<'SYNC'
+# ---------------------------------------------------------------- Two-way sync with S3
+# ~/workspace (= /workspace in Isaac Sim) and s3://<bucket>/users/<owner>/ are kept equal in both
+# directions: new, changed, moved and deleted files and folders, on the machine or in the dashboard.
+# rclone bisync remembers the last state of both sides in $STATE (on this disk, so it survives a stop),
+# which tells a file deleted on one side apart from a file new on the other.
+# Runs at boot (boot.sh), every 30 s (isaac-sync.timer) and at shutdown (ExecStop).
+cat > /opt/isaac/sync.sh <<'SYNC'
 #!/bin/bash
+# usage: sync.sh [--wait]   (--wait: wait for a running sync instead of skipping this round)
+set -uo pipefail
 source /opt/isaac/env
-[ -d /home/ubuntu/workspace ] || exit 0
-aws s3 sync /home/ubuntu/workspace/ "s3://$BUCKET/users/$OWNER/" \
-  --region "$REGION" --only-show-errors --exclude "*.tmp" --exclude ".~lock*" || true
+WS=/home/ubuntu/workspace
+REMOTE="s3:$BUCKET/users/$OWNER"
+STATE=/opt/isaac/bisync
+[ -d "$WS" ] || exit 0
+mkdir -p "$STATE"
+exec 9>/run/isaac-sync.lock
+if [ "${1:-}" = "--wait" ]; then flock 9; else flock -n 9 || exit 0; fi
+
+COMMON=(--create-empty-src-dirs --exclude "*.tmp" --exclude ".~lock*" --exclude ".Trash-*/**" --log-level NOTICE)
+bisync() {
+  rclone bisync "$WS" "$REMOTE" "${COMMON[@]}" --workdir "$STATE" \
+    --resilient --recover --max-lock 5m --max-delete 100 \
+    --conflict-resolve newer --conflict-loser num "$@"
+}
+# bisync refuses to work while one side has no files at all ("Empty current listing"), e.g. after a user
+# deleted everything. A small hidden file keeps both sides non-empty; the dashboard hides it.
+keep_file() {
+  [ -e "$WS/.isaac-sync" ] || echo "Keeps the sync of this folder with the dashboard running." > "$WS/.isaac-sync"
+}
+# bisync's memory of the last run: one listing per side. Missing after a critical error.
+usable_state() {
+  local f
+  for f in "$STATE"/*.path1.lst "$STATE"/*.path2.lst; do
+    [ -f "$f" ] && grep -qv '^#' "$f" || return 1
+  done
+}
+
+if [ ! -f "$STATE/.initialized" ]; then
+  # First sync of this machine: S3 is the truth (the workspace folder is new and empty).
+  echo "sync: first sync, copying the files from S3"
+  rclone mkdir "$REMOTE" && rclone sync "$REMOTE" "$WS" "${COMMON[@]}" \
+    && keep_file && bisync --resync && touch "$STATE/.initialized"
+elif usable_state; then
+  keep_file
+  bisync   # a failed round is simply repeated in 30 s
+else
+  # No usable memory: start over from the union of both sides, the newer version wins.
+  # Nothing is deleted, so nothing can be lost (a file deleted meanwhile may come back).
+  echo "sync: starting bisync over from both sides"
+  keep_file
+  rclone mkdir "$REMOTE" && bisync --resync --resync-mode newer
+fi
 SYNC
-chmod +x /opt/isaac/boot.sh /opt/isaac/sync-up.sh
+chmod +x /opt/isaac/boot.sh /opt/isaac/sync.sh
 
 cat > /etc/systemd/system/isaac-sim.service <<'UNIT'
 [Unit]
@@ -183,7 +310,7 @@ Wants=network-online.target docker.service
 Type=simple
 RemainAfterExit=yes
 ExecStart=/opt/isaac/boot.sh
-ExecStop=/opt/isaac/sync-up.sh
+ExecStop=/opt/isaac/sync.sh --wait
 TimeoutStartSec=infinity
 TimeoutStopSec=600
 
@@ -193,18 +320,19 @@ UNIT
 
 cat > /etc/systemd/system/isaac-sync.service <<'UNIT'
 [Unit]
-Description=Sync workspace to S3
+Description=Two-way sync of the workspace folder with S3
 [Service]
 Type=oneshot
-ExecStart=/opt/isaac/sync-up.sh
+ExecStart=/opt/isaac/sync.sh
 UNIT
 
 cat > /etc/systemd/system/isaac-sync.timer <<'UNIT'
 [Unit]
-Description=Sync workspace to S3 every 2 minutes
+Description=Two-way sync of the workspace folder with S3 every 30 seconds
 [Timer]
-OnBootSec=5min
-OnUnitActiveSec=2min
+OnBootSec=1min
+OnUnitActiveSec=30s
+AccuracySec=1s
 [Install]
 WantedBy=timers.target
 UNIT

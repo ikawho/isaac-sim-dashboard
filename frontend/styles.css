@@ -17,22 +17,21 @@
   --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Consolas, monospace;
   color-scheme: light;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #131816;
-    --surface: #1b2220;
-    --ink: #e7ece9;
-    --graphite: #9aa7a1;
-    --rule: #2f3936;
-    --amber: #f0b442;
-    --amber-soft: #3a2f17;
-    --ok: #5cc493;
-    --ok-soft: #173327;
-    --danger: #f08277;
-    --accent: #7fd1ad;
-    --accent-ink: #0d1a14;
-    color-scheme: dark;
-  }
+/* Dark theme: chosen with the sun/moon switch (app.js); light is the default, the OS setting is ignored */
+:root[data-theme="dark"] {
+  --paper: #131816;
+  --surface: #1b2220;
+  --ink: #e7ece9;
+  --graphite: #9aa7a1;
+  --rule: #2f3936;
+  --amber: #f0b442;
+  --amber-soft: #3a2f17;
+  --ok: #5cc493;
+  --ok-soft: #173327;
+  --danger: #f08277;
+  --accent: #7fd1ad;
+  --accent-ink: #0d1a14;
+  color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
@@ -73,7 +72,22 @@ code { font-family: var(--mono); font-size: 0.9em; }
 
 /* Login */
 .login { min-height: 100vh; display: grid; place-items: center; padding: 2rem; position: relative; }
-.login-lang { position: absolute; top: 1rem; right: 1rem; }
+.login-prefs { position: absolute; top: 1rem; right: 1rem; }
+
+/* Theme + language switches, side by side */
+.prefs { display: flex; align-items: center; gap: .9rem; }
+.theme-switch { display: flex; align-items: center; gap: .3rem; }
+.theme-btn {
+  width: 28px; height: 24px; padding: 0; cursor: pointer;
+  display: inline-grid; place-items: center;
+  color: var(--graphite); background: transparent;
+  border: 1px solid var(--rule); border-radius: 5px;
+  opacity: .75; transition: opacity .15s, color .15s;
+}
+.theme-btn svg { width: 15px; height: 15px; }
+.theme-btn:hover { opacity: .9; }
+.theme-btn[aria-pressed="true"] { opacity: 1; color: var(--ink); outline: 2px solid var(--accent); outline-offset: 2px; }
+.theme-btn:focus-visible { opacity: 1; outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* Language switch: German / UK flag (inline SVG, since flag emoji don't render on Windows) */
 .lang-switch { display: flex; align-items: center; gap: .45rem; }
@@ -183,17 +197,62 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .help summary { cursor: pointer; color: var(--ink); font-weight: 500; }
 .help p { max-width: 68ch; }
 
-/* My files */
-.files { padding-top: .25rem; }
-.files-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; }
+/* My files (file manager) */
+.files { padding-top: .25rem; container-type: inline-size; }
+.files-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .25rem 1rem; margin-bottom: .6rem; }
+.crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: .1rem; margin-bottom: .75rem; font: .88rem var(--mono); }
+.crumb { background: none; border: 0; padding: .2rem .35rem; border-radius: 6px; color: var(--accent); font: inherit; cursor: pointer; }
+.crumb[aria-current] { color: var(--ink); font-weight: 600; cursor: default; }
+.crumbs .sep { color: var(--graphite); }
+.files-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-bottom: .75rem; min-height: 2.1rem; }
+.files-bar select {
+  font: inherit; font-size: .88rem; padding: .4rem .5rem; border-radius: var(--radius-ctl);
+  border: 1px solid var(--rule); background: var(--surface); color: var(--ink); max-width: 100%; min-width: 0; flex: 1 1 10rem;
+}
+.sel-count { font-weight: 600; font-size: .9rem; margin-right: .25rem; }
 .dropzone {
   border: 1.5px dashed var(--rule); border-radius: var(--radius-ctl);
-  padding: 1.4rem; text-align: center; color: var(--graphite); font-size: .92rem;
+  padding: 1.1rem; text-align: center; color: var(--graphite); font-size: .92rem;
 }
 .dropzone.over { border-color: var(--accent); color: var(--ink); background: var(--surface); }
 .uploads { list-style: none; padding: 0; margin: .75rem 0 0; font-size: .85rem; }
-.uploads li { display: flex; justify-content: space-between; gap: 1rem; padding: .25rem 0; color: var(--graphite); }
+.uploads li { display: flex; justify-content: space-between; gap: 1rem; padding: .25rem 0; color: var(--graphite); overflow-wrap: anywhere; }
+.files-sync { margin: .75rem 0 0; }
 .empty { color: var(--graphite); font-size: .92rem; max-width: 46ch; }
+
+.files-table th.sel, .files-table td.sel { width: 2rem; padding-right: 0; }
+.files-table input[type=checkbox] { width: 1rem; height: 1rem; accent-color: var(--accent); margin: 0; vertical-align: middle; }
+.files-table td.modified { white-space: nowrap; font-size: .85rem; }
+.files-table tr[draggable="true"] { cursor: grab; }
+.files-table tr.drop-over td, .crumb.drop-over { background: var(--ok-soft); }
+.name-btn, .name-text { display: inline-flex; align-items: flex-start; gap: .45rem; text-align: left; overflow-wrap: anywhere; }
+.name-btn { background: none; border: 0; padding: 0; font: inherit; font-weight: 600; color: var(--ink); cursor: pointer; }
+.name-btn:hover span:last-child { text-decoration: underline; }
+.ico { display: inline-flex; flex: none; padding-top: .15em; color: var(--graphite); }
+.ico svg { fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+tr.folder .name-btn .ico svg { fill: var(--amber-soft); stroke: var(--amber); }
+.icon-btn {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 30px; height: 30px; padding: 0 .3rem;
+  background: none; border: 1px solid transparent; border-radius: 6px; color: var(--graphite); cursor: pointer; font: 600 .8rem var(--font);
+}
+.icon-btn .ico { padding: 0; color: inherit; }
+.icon-btn:not([data-armed]):hover { border-color: var(--rule); color: var(--ink); }
+.icon-btn.danger:not([data-armed]):hover { color: var(--danger); }
+.inline-edit { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.inline-edit input {
+  font: inherit; font-size: .92rem; padding: .35rem .55rem; border-radius: 6px; flex: 1 1 10rem; min-width: 0;
+  border: 1px solid var(--accent); background: var(--surface); color: var(--ink);
+}
+/* narrow card (two-column layout): drop the "Modified" column */
+.files-table td.num { white-space: nowrap; }
+@container (max-width: 520px) {
+  .files-table .modified { display: none; }
+}
+/* phone: smaller cells and action buttons, so the name keeps most of the width */
+@container (max-width: 400px) {
+  .files-table td, .files-table th { padding-left: .3rem; padding-right: .3rem; }
+  .icon-btn { min-width: 26px; padding: 0 .15rem; }
+}
 
 /* Tables */
 .scroll { overflow-x: auto; }
@@ -206,7 +265,7 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .link { background: none; border: 0; padding: .2rem .35rem; color: var(--accent); font: 500 .88rem var(--font); cursor: pointer; }
 .link.danger { color: var(--danger); }
 /* Armed delete button: the second click within 5 s confirms (see confirmClick in app.js) */
-.link[data-armed], .btn[data-armed] { background: var(--danger); color: var(--surface); border-color: var(--danger); border-radius: var(--radius-ctl); }
+.link[data-armed], .btn[data-armed], .icon-btn[data-armed] { background: var(--danger); color: var(--surface); border-color: var(--danger); border-radius: var(--radius-ctl); }
 .pill { font-size: .8rem; padding: .1rem .5rem; border-radius: 99px; background: var(--paper); border: 1px solid var(--rule); }
 .pill.ok { background: var(--ok-soft); border-color: transparent; }
 .pill.busy { background: var(--amber-soft); border-color: transparent; }
@@ -243,4 +302,4 @@ code { font-family: var(--mono); font-size: 0.9em; }
   background: var(--ink); color: var(--paper); padding: .75rem 1.1rem; border-radius: var(--radius-ctl);
   max-width: min(90vw, 36rem); font-size: .92rem; z-index: 20;
 }
-.toast.error { background: var(--danger); color: #fff; }
+.toast.error { background: var(--danger); color: var(--surface); }

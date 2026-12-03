@@ -47,7 +47,7 @@ up() {
 
   ensure_sam_bucket
 
-  say "Deploying stack '$STACK' to $REGION (the first time takes about 5-10 minutes, CloudFront is slow) ..."
+  say "Deploying stack '$STACK' to $REGION (the first time takes about 5-10 minutes) ..."
   sam deploy \
     --template-file template.yaml \
     --stack-name "$STACK" \
@@ -82,7 +82,7 @@ EOF
 
   echo
   say "Done. Dashboard: $url"
-  say "The first admin ($email) receives a temporary password by email."
+  say "The first admin ($email) receives a registration code by email."
 }
 
 # sam deploy --resolve-s3 keeps its upload bucket in the stack "aws-sam-cli-managed-default".
@@ -112,11 +112,16 @@ check_quota() {
 }
 
 down() {
-  stack_exists || { warn "Stack '$STACK' does not exist."; return 0; }
-  if [[ "${1:-}" != "-y" ]]; then
-    read -r -p "Delete EVERYTHING in '$STACK' ($REGION) - including all users, machines and files? [yes/N] " a
-    [[ "$a" == "yes" ]] || die "Aborted."
+  if ! stack_exists; then
+    # the stack may have been deleted earlier (e.g. by an older version) - still remove what it left behind
+    warn "Stack '$STACK' does not exist. Removing only what earlier installs left behind (Lambda logs, SAM helper stack)."
+    confirm_down "${1:-}" "the Lambda logs of '$STACK' and SAM's helper stack with its upload bucket (unless another SAM project in $REGION still uses it)"
+    cleanup_lambda_logs
+    cleanup_sam_helper
+    say "Everything removed."
+    return 0
   fi
+  confirm_down "${1:-}" "EVERYTHING of '$STACK': all users, machines and files, the Lambda logs, and SAM's helper stack with its upload bucket (unless another SAM project in $REGION still uses it)"
   local site files
   site=$(output WebsiteBucketName); files=$(output FilesBucketName)
 
@@ -150,7 +155,71 @@ down() {
   sam delete --stack-name "$STACK" --region "$REGION" --no-prompts 2>&1 \
     | grep -v "Could not find and delete the S3 object" || true
   stack_exists && die "Stack '$STACK' still exists - check the CloudFormation console."
+
+  cleanup_lambda_logs
+  cleanup_sam_helper
   say "Everything removed."
+}
+
+confirm_down() {   # $1 = "-y" to skip the question, $2 = what will be deleted
+  [[ "$1" == "-y" ]] && return 0
+  echo "This deletes $2 in $REGION."
+  read -r -p "Continue? [yes/N] " a
+  [[ "$a" == "yes" ]] || die "Aborted."
+}
+
+# Lambda creates the log groups /aws/lambda/<function> outside the stack, so CloudFormation doesn't delete them.
+# Delete this stack's groups whose function no longer exists; groups of a still-running install with a longer
+# name (e.g. "$STACK-test") keep their function and are left alone.
+cleanup_lambda_logs() {
+  local g n=0
+  for g in $(aws logs describe-log-groups --log-group-name-prefix "/aws/lambda/$STACK-" \
+               --query 'logGroups[].logGroupName' --output text); do
+    [[ "$g" == "None" ]] && continue
+    aws lambda get-function --function-name "${g#/aws/lambda/}" >/dev/null 2>&1 && continue
+    aws logs delete-log-group --log-group-name "$g" && n=$((n + 1))
+  done
+  say "Deleted $n Lambda log group(s)."
+}
+
+# sam deploy --resolve-s3 created the helper stack "aws-sam-cli-managed-default" with a versioned upload bucket.
+# It is shared by all SAM projects in this region, so it is only removed when no other SAM stack is left.
+cleanup_sam_helper() {
+  local ms=aws-sam-cli-managed-default bucket s others=()
+  aws cloudformation describe-stacks --stack-name "$ms" >/dev/null 2>&1 || return 0
+  for s in $(aws cloudformation describe-stacks --query 'Stacks[].StackName' --output text); do
+    [[ "$s" == "$ms" ]] && continue
+    aws cloudformation get-template-summary --stack-name "$s" --query 'DeclaredTransforms' --output text 2>/dev/null \
+      | grep -q 'AWS::Serverless' && others+=("$s")
+  done
+  if (( ${#others[@]} )); then
+    warn "Keeping SAM's helper stack '$ms': other SAM stacks still use it (${others[*]})."
+    return 0
+  fi
+  say "Deleting SAM's helper stack '$ms' and its upload bucket ..."
+  bucket=$(aws cloudformation describe-stack-resource --stack-name "$ms" --logical-resource-id SamCliSourceBucket \
+             --query StackResourceDetail.PhysicalResourceId --output text 2>/dev/null || true)
+  if [[ -n "$bucket" && "$bucket" != "None" ]] && aws s3api head-bucket --bucket "$bucket" 2>/dev/null; then
+    empty_versioned_bucket "$bucket"
+    aws s3api delete-bucket --bucket "$bucket"
+  fi
+  aws cloudformation delete-stack --stack-name "$ms"
+  aws cloudformation wait stack-delete-complete --stack-name "$ms" \
+    || warn "Could not delete '$ms'. Delete it in the CloudFormation console ($REGION)."
+}
+
+# Deletes every object version and delete marker; "aws s3 rm" can't empty a versioned bucket.
+empty_versioned_bucket() {
+  local bucket="$1" batch
+  batch=$(mktemp)
+  while :; do
+    # at most 500 entries per listing, so versions + delete markers stay within delete-objects' limit of 1000
+    aws s3api list-object-versions --bucket "$bucket" --max-items 500 --output json \
+      --query '{Objects: [Versions[].{Key: Key, VersionId: VersionId}, DeleteMarkers[].{Key: Key, VersionId: VersionId}][]}' > "$batch"
+    grep -q '"Key"' "$batch" || break
+    aws s3api delete-objects --bucket "$bucket" --delete "file://$batch" >/dev/null
+  done
+  rm -f "$batch"
 }
 
 status() {

@@ -7,7 +7,7 @@ Description: >
 Parameters:
   AdminEmail:
     Type: String
-    Description: Email of the first administrator (receives a temporary password by email)
+    Description: Email of the first administrator (receives a registration code by email)
     AllowedPattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
   AcceptNvidiaEula:
     Type: String
@@ -150,6 +150,9 @@ Resources:
       RouteTableId: !Ref PublicRouteTable
 
   # ------------------------------------------------------------------ GPU instance (template)
+  # Users can run their own code on their machine, so everything the machine role may do, the user
+  # may do. The role therefore has no S3 rights. It may only ask CredentialsFunction for keys, which
+  # fit only users/<owner>/ and the machine's own _status files (see src/credentials.py).
   InstanceRole:
     Type: AWS::IAM::Role
     Properties:
@@ -162,18 +165,83 @@ Resources:
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
       Policies:
-        - PolicyName: files-and-status
+        - PolicyName: ask-for-file-keys
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # Function URLs need both actions. InvokeFunction only through the URL: a direct
+              # invoke could pass a made-up caller identity in the event.
+              - Effect: Allow
+                Action: lambda:InvokeFunctionUrl
+                Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-credentials"
+                Condition:
+                  StringEquals: { "lambda:FunctionUrlAuthType": AWS_IAM }
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-credentials"
+                Condition:
+                  Bool: { "lambda:InvokedViaFunctionUrl": "true" }
+
+  # Only CredentialsFunction may use this role, and it always narrows it down with a session policy
+  # to one user's folder and one machine's status files. This is the upper limit of those keys.
+  MachineFilesRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { AWS: !GetAtt CredentialsFunctionRole.Arn }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: user-files-and-status
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
               - Effect: Allow
-                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
-                Resource:
-                  - !Sub "${FilesBucket.Arn}/users/*"
-                  - !Sub "${FilesBucket.Arn}/_status/*"
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:AbortMultipartUpload, s3:ListMultipartUploadParts]
+                Resource: !Sub "${FilesBucket.Arn}/users/*"
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub "${FilesBucket.Arn}/_status/*"
               - Effect: Allow
                 Action: s3:ListBucket
                 Resource: !GetAtt FilesBucket.Arn
+                Condition:
+                  StringLike: { "s3:prefix": "users/*" }
+
+  CredentialsFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+      Policies:
+        - PolicyName: read-instance-tags
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ec2:DescribeInstances
+                Resource: "*"
+
+  # separate from CredentialsFunctionRole, otherwise the two roles would refer to each other
+  CredentialsFunctionAssumePolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: get-machine-file-keys
+      Roles: [!Ref CredentialsFunctionRole]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: sts:AssumeRole
+            Resource: !GetAtt MachineFilesRole.Arn
 
   InstanceProfile:
     Type: AWS::IAM::InstanceProfile
@@ -224,9 +292,16 @@ Resources:
         AllowAdminCreateUserOnly: true
         InviteMessageTemplate:
           EmailSubject: Your access to the Isaac Sim Dashboard
-          EmailMessage: !Sub >
-            Hello, you have been invited to the Isaac Sim Dashboard: https://${Distribution.DomainName}/ -
-            Username: {username} - Temporary password: {####} (change it at your first login).
+          # Cognito sends this as HTML. The code stands alone in a box, so it is easy to copy and mail apps
+          # (e.g. Gmail's "Copy code") find it; the dashboard sends codes of letters and digits only (admin.py).
+          EmailMessage: !Sub |
+            <div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5">
+            <p>Hello, you have been invited to the Isaac Sim Dashboard: <a href="https://${Distribution.DomainName}/">https://${Distribution.DomainName}/</a></p>
+            <p>Your username: <b>{username}</b></p>
+            <p style="margin-bottom:6px">Your registration code:</p>
+            <p style="margin-top:0"><span style="display:inline-block;padding:10px 18px;border:1px solid #c8c8c8;border-radius:8px;background:#f3f3f3;color:#111111;font-family:Consolas,Menlo,monospace;font-size:22px;letter-spacing:2px">{####}</span></p>
+            <p>Sign in with your username and this code, then choose your own password. The code is valid for 7 days.</p>
+            </div>
 
   UserPoolDomain:
     Type: AWS::Cognito::UserPoolDomain
@@ -403,6 +478,9 @@ Resources:
       FunctionName: !Sub "${AWS::StackName}-instance"
       Handler: instance.handler
       Timeout: 300
+      Environment:
+        Variables:
+          CREDENTIALS_URL: !GetAtt CredentialsFunctionUrl.FunctionUrl   # written into the machine's setup script
       EventInvokeConfig:
         MaximumRetryAttempts: 0   # a retried start worker could launch a second machine
       Policies:
@@ -452,6 +530,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       Handler: files.handler
+      Timeout: 60   # a move stops starting new copies after 20 s; a large copy may finish after the API's 30 s
       Policies:
         - Statement:
             - Effect: Allow
@@ -465,6 +544,26 @@ Resources:
         Upload:   { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST,   Path: /files/upload-url } }
         Download: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET,    Path: /files/download-url } }
         Delete:   { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: DELETE, Path: /files } }
+        Folder:   { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST,   Path: /files/folder } }
+        DeleteMany: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /files/delete } }
+        Move:     { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST,   Path: /files/move } }
+
+  # Gives each GPU machine short-lived S3 keys for its owner's folder only (src/credentials.py).
+  # Called by the machine with a request signed by its instance role (AWS_IAM), not via the API.
+  CredentialsFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: CredentialsFunctionAssumePolicy
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-credentials"   # fixed, so InstanceRole can name it without a cycle
+      Handler: credentials.handler
+      Timeout: 15
+      Role: !GetAtt CredentialsFunctionRole.Arn
+      FunctionUrlConfig:
+        AuthType: AWS_IAM
+      Environment:
+        Variables:
+          INSTANCE_ROLE_NAME: !Ref InstanceRole
+          MACHINE_FILES_ROLE_ARN: !GetAtt MachineFilesRole.Arn
 
   AdminFunction:
     Type: AWS::Serverless::Function

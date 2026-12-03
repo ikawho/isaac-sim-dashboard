@@ -19,15 +19,20 @@
   // so the first click turns the button into a confirm button for 5 seconds; the second click runs the action.
   function confirmClick(btn, action, hint, label = t("confirm.delete")) {
     if (btn.dataset.armed) {
-      clearTimeout(btn._disarm); delete btn.dataset.armed; btn.textContent = btn._label;
+      disarm(btn);
       action();
       return;
     }
-    btn._label = btn.textContent;
+    btn._content = [...btn.childNodes];   // text or icon, restored by disarm()
     btn.dataset.armed = "1";
     btn.textContent = label;
     if (hint) toast(hint);
-    btn._disarm = setTimeout(() => { delete btn.dataset.armed; btn.textContent = btn._label; }, 5000);
+    btn._disarm = setTimeout(() => disarm(btn), 5000);
+  }
+  function disarm(btn) {
+    clearTimeout(btn._disarm);
+    delete btn.dataset.armed;
+    btn.replaceChildren(...(btn._content || []));
   }
   const num = (n, digits) => n.toLocaleString(i18n.locale(), { minimumFractionDigits: digits, maximumFractionDigits: digits });
   const fmtSize = (b) => b < 1024 ? `${b} B` : b < 1048576 ? `${num(b / 1024, 1)} KB`
@@ -195,7 +200,7 @@
       body: body ? JSON.stringify(body) : undefined,
     });
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.error || data.message || t("error.status", { status: r.status }));
+    if (!r.ok) throw Object.assign(new Error(data.error || data.message || t("error.status", { status: r.status })), { status: r.status });
     return data;
   }
 
@@ -216,6 +221,7 @@
   function renderInstance(s) {
     lastInstance = s;
     const st = s.state;
+    $("files-sync").hidden = st !== "running";
     let text = stateText(st), dot = "", detail = "";
     if (st === "running") {
       if (s.phase === "ready") { text = t("state.ready"); dot = "ok"; detail = t("detail.ready"); }
@@ -380,38 +386,297 @@
     }), t("confirm.machineHint"), t("confirm.machine"));
   };
 
-  // ------------------------------------------------------------ My files
-  let lastFiles = null;   // last file list, re-rendered when the language changes
-  async function loadFiles() {
-    try { renderFiles((await api("GET", "/files")).files); }
-    catch (e) { toast(e.message, true); }
+  // ------------------------------------------------------------ My files (file manager)
+  // Paths are relative to the user's S3 folder, which the machine mirrors to /workspace in Isaac Sim.
+  // Folder paths end with "/"; "" is the top folder.
+  let listing = null;            // last GET /files answer, re-rendered when the language changes
+  let cwd = "";                  // folder shown
+  const selected = new Set();    // selected paths in cwd
+  let editing = null;            // inline input: { kind: "new" } or { kind: "rename", path }
+  let dragged = null;            // paths being dragged onto a folder
+
+  const ICONS = {
+    folder: '<path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/>',
+    file: '<path d="M4 2h5l3 3v8.5a.5.5 0 0 1-.5.5h-7a.5.5 0 0 1-.5-.5v-11A.5.5 0 0 1 4 2z"/><path d="M9 2v3h3"/>',
+    download: '<path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10"/>',
+    rename: '<path d="M10.5 2.5 13.5 5.5 6 13H3v-3z"/>',
+    trash: '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>',
+  };
+  const icon = (name) => {
+    const span = el("span", { className: "ico" });
+    span.innerHTML = `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">${ICONS[name]}</svg>`;
+    return span;
+  };
+  const isFolder = (p) => p.endsWith("/");
+  const baseName = (p) => p.replace(/\/$/, "").split("/").pop();
+  const parentOf = (p) => p.replace(/[^/]+\/?$/, "");
+  const SYNC_FILE = ".isaac-sync";
+  function validName(name) {
+    const n = name.trim();
+    if (!n || n.includes("/") || n.includes("\\") || n === "." || n === ".." || n === SYNC_FILE) throw new Error(t("files.badName"));
+    return n;
   }
-  function renderFiles(files) {
-    lastFiles = files;
-    $("file-list").replaceChildren(...files.map((f) => el("tr", {},
-        el("td", { className: "name", textContent: f.name }),
-        el("td", { className: "num", textContent: fmtSize(f.size) }),
-        el("td", { textContent: fmtDate(f.lastModified) }),
-        el("td", { className: "row-actions" },
-          el("button", { className: "link", textContent: t("files.download"), onclick: () => download(f.name) }),
-          el("button", { className: "link danger", textContent: t("files.delete"),
-            onclick: (e) => confirmClick(e.currentTarget, () => removeFile(f.name), t("files.deleteHint", { name: f.name })) })),
-    )));
-    $("files-empty").hidden = files.length > 0;
+  // translated text for the API's "already exists" / "not found" answers, otherwise the server text
+  const fileError = (e) => (e.status === 409 ? t("files.exists") : e.status === 404 ? t("files.gone") : e.message);
+
+  async function loadFiles() {
+    try {
+      listing = await api("GET", "/files");
+      while (cwd && !listing.folders.includes(cwd)) cwd = parentOf(cwd);   // folder gone: show its parent
+      renderFiles();
+    } catch (e) { toast(e.message, true); }
+  }
+
+  function children() {
+    const inCwd = (p) => p.startsWith(cwd) && p !== cwd && !p.slice(cwd.length).replace(/\/$/, "").includes("/");
+    return {
+      folders: listing.folders.filter(inCwd).map((path) => {
+        const below = listing.files.filter((f) => f.name.startsWith(path));
+        return { path, size: below.reduce((a, f) => a + f.size, 0), count: below.length };
+      }),
+      files: listing.files.filter((f) => inCwd(f.name)),
+    };
+  }
+
+  function renderFiles() {
+    const { folders, files } = children();
+    const here = new Set([...folders.map((f) => f.path), ...files.map((f) => f.name)]);
+    [...selected].forEach((p) => here.has(p) || selected.delete(p));
+    $("files-usage").textContent = t(listing.count === 1 ? "files.usageOne" : "files.usage",
+      { size: fmtSize(listing.totalSize), count: num(listing.count, 0) });
+    renderCrumbs();
+    renderBars();
+    const rows = [];
+    if (editing && editing.kind === "new") rows.push(editRow("", "folder"));
+    folders.forEach((f) => rows.push(editing && editing.path === f.path ? editRow(f.path, "folder") : folderRow(f)));
+    files.forEach((f) => rows.push(editing && editing.path === f.name ? editRow(f.name, "file") : fileRow(f)));
+    $("file-list").replaceChildren(...rows);
+    const empty = !folders.length && !files.length && !editing;
+    $("files-empty").hidden = !empty;
+    $("files-empty").textContent = t(cwd ? "files.emptyFolder" : "files.empty");
+    $("sel-all").checked = here.size > 0 && selected.size === here.size;
+    $("sel-all").indeterminate = selected.size > 0 && selected.size < here.size;
+    $("sel-all").disabled = here.size === 0;
+    const focus = $("file-list").querySelector("input.rename");
+    if (focus) { focus.focus(); focus.select(); }
+  }
+
+  function renderCrumbs() {
+    const parts = cwd ? cwd.slice(0, -1).split("/") : [];
+    const crumbs = [el("button", { className: "crumb", type: "button", textContent: "/workspace" })];
+    crumbs[0].dataset.path = "";
+    parts.forEach((name, i) => {
+      const b = el("button", { className: "crumb", type: "button", textContent: name });
+      b.dataset.path = parts.slice(0, i + 1).join("/") + "/";
+      crumbs.push(el("span", { className: "sep", textContent: "/", ariaHidden: "true" }), b);
+    });
+    crumbs.forEach((b) => {
+      if (!b.dataset || b.dataset.path === undefined) return;
+      if (b.dataset.path === cwd) b.setAttribute("aria-current", "location");
+      b.onclick = () => openFolder(b.dataset.path);
+      dropTarget(b, b.dataset.path);
+    });
+    $("crumbs").replaceChildren(...crumbs);
+  }
+
+  function renderBars() {
+    const moving = !$("files-move").hidden;
+    $("files-tools").hidden = selected.size > 0;
+    $("files-select").hidden = selected.size === 0 || moving;
+    if (selected.size === 0) $("files-move").hidden = true;
+    $("sel-count").textContent = t("files.selected", { n: selected.size });
+  }
+
+  function selectBox(path) {
+    const box = el("input", { type: "checkbox", checked: selected.has(path) });
+    box.setAttribute("aria-label", t("files.select", { name: baseName(path) }));
+    box.onchange = () => { box.checked ? selected.add(path) : selected.delete(path); renderFiles(); };
+    return el("td", { className: "sel" }, box);
+  }
+  function actionBtn(name, label, onclick, extra = "") {
+    const b = el("button", { type: "button", className: `icon-btn ${extra}`, title: label, onclick }, icon(name));
+    b.setAttribute("aria-label", label);
+    return b;
+  }
+  function draggable(row, path) {
+    row.draggable = true;
+    row.addEventListener("dragstart", (e) => {
+      dragged = selected.has(path) ? [...selected] : [path];
+      e.dataTransfer.setData("application/x-isaac-paths", JSON.stringify(dragged));
+      e.dataTransfer.effectAllowed = "move";
+    });
+    row.addEventListener("dragend", () => (dragged = null));
+  }
+  // folder rows and breadcrumb parts accept rows dragged from the list
+  function dropTarget(node, folder) {
+    const ok = (e) => dragged && e.dataTransfer.types.includes("application/x-isaac-paths")
+      && dragged.every((p) => p !== folder && parentOf(p) !== folder && !(isFolder(p) && folder.startsWith(p)));
+    node.addEventListener("dragover", (e) => { if (ok(e)) { e.preventDefault(); node.classList.add("drop-over"); } });
+    node.addEventListener("dragleave", () => node.classList.remove("drop-over"));
+    node.addEventListener("drop", (e) => {
+      node.classList.remove("drop-over");
+      if (!ok(e)) return;
+      e.preventDefault();
+      moveItems(dragged, folder);
+    });
+  }
+
+  function folderRow(f) {
+    const name = baseName(f.path);
+    const open = el("button", { type: "button", className: "name-btn", onclick: () => openFolder(f.path) }, icon("folder"), el("span", { textContent: name }));
+    const row = el("tr", { className: "folder" },
+      selectBox(f.path),
+      el("td", { className: "name" }, open),
+      el("td", { className: "num", textContent: f.count ? fmtSize(f.size) : "" }),
+      el("td", { className: "modified muted", textContent: t(f.count === 1 ? "files.countOne" : "files.count", { n: num(f.count, 0) }) }),
+      el("td", { className: "row-actions" },
+        actionBtn("rename", t("files.rename"), () => startEdit({ kind: "rename", path: f.path })),
+        actionBtn("trash", t("files.delete"), (e) => confirmClick(e.currentTarget, () => removePaths([f.path]),
+          t(f.count ? "files.deleteFolderHint" : "files.deleteEmptyFolderHint", { name, n: num(f.count, 0) })), "danger")));
+    draggable(row, f.path);
+    dropTarget(row, f.path);
+    return row;
+  }
+
+  function fileRow(f) {
+    const name = baseName(f.name);
+    const row = el("tr", {},
+      selectBox(f.name),
+      el("td", { className: "name" }, el("span", { className: "name-text" }, icon("file"), el("span", { textContent: name }))),
+      el("td", { className: "num", textContent: fmtSize(f.size) }),
+      el("td", { className: "modified", textContent: fmtDate(f.lastModified) }),
+      el("td", { className: "row-actions" },
+        actionBtn("download", t("files.download"), () => download(f.name)),
+        actionBtn("rename", t("files.rename"), () => startEdit({ kind: "rename", path: f.name })),
+        actionBtn("trash", t("files.delete"), (e) => confirmClick(e.currentTarget, () => removePaths([f.name]),
+          t("files.deleteHint", { name })), "danger")));
+    draggable(row, f.name);
+    return row;
+  }
+
+  // inline input for a new folder or a new name; Enter saves, Esc cancels
+  function editRow(path, kind) {
+    const input = el("input", { className: "rename", type: "text", value: path ? baseName(path) : "",
+      placeholder: t("files.folderName"), maxLength: 255 });
+    input.setAttribute("aria-label", path ? t("files.rename") : t("files.folderName"));
+    const form = el("form", { className: "inline-edit" }, icon(kind), input,
+      el("button", { type: "submit", className: "btn small primary", textContent: t("files.save") }),
+      el("button", { type: "button", className: "btn small ghost", textContent: t("files.cancel"), onclick: () => stopEdit() }));
+    input.onkeydown = (e) => { if (e.key === "Escape") { e.preventDefault(); stopEdit(); } };
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = form.querySelector("button[type=submit]");
+      await busy(btn, async () => {
+        const name = validName(input.value);
+        if (!path) {
+          await api("POST", "/files/folder", { path: `${cwd}${name}/` }).catch((err) => { throw new Error(fileError(err)); });
+        } else if (name !== baseName(path)) {
+          const to = parentOf(path) + name + (isFolder(path) ? "/" : "");
+          await runMove([{ from: path, to }]);
+        }
+        editing = null;
+        await loadFiles();
+      });
+    };
+    return el("tr", { className: "editing" }, el("td", { className: "sel" }), el("td", { colSpan: 4 }, form));
+  }
+  function startEdit(e) { editing = e; renderFiles(); }
+  function stopEdit() { editing = null; renderFiles(); }
+
+  function openFolder(path) {
+    cwd = path;
+    selected.clear();
+    editing = null;
+    $("files-move").hidden = true;
+    renderFiles();
   }
 
   async function download(name) {
     try {
       const { url } = await api("GET", `/files/download-url?name=${encodeURIComponent(name)}`);
       location.assign(url);
+    } catch (e) { toast(fileError(e), true); }
+  }
+
+  async function removePaths(paths) {
+    try {
+      await api("POST", "/files/delete", { paths });
+      toast(t(paths.length === 1 ? (isFolder(paths[0]) ? "files.folderDeleted" : "files.deleted") : "files.itemsDeleted", { n: paths.length }));
+      paths.forEach((p) => selected.delete(p));
+      await loadFiles();
+    } catch (e) { toast(fileError(e), true); }
+  }
+
+  // The API moves for up to 20 s and then answers remaining=true; repeat with resume=true until done.
+  // A gateway timeout (503/504) means the last copy took longer: it continues, so just ask again.
+  async function runMove(moves) {
+    let resume = false;
+    for (let attempt = 0; attempt < 60; attempt++) {
+      try {
+        const r = await api("POST", "/files/move", { moves, resume });
+        if (!r.remaining) return;
+      } catch (e) {
+        if (e.status !== 503 && e.status !== 504) throw new Error(fileError(e));
+        await new Promise((res) => setTimeout(res, 3000));
+      }
+      resume = true;
+    }
+    throw new Error(t("files.moveSlow"));
+  }
+
+  async function moveItems(paths, target) {
+    const moves = paths.filter((p) => parentOf(p) !== target)
+      .map((p) => ({ from: p, to: target + baseName(p) + (isFolder(p) ? "/" : "") }));
+    if (!moves.length) return;
+    toast(t("files.moving"));
+    try {
+      await runMove(moves);
+      selected.clear();
+      $("files-move").hidden = true;
+      toast(t("files.moved", { n: moves.length }));
     } catch (e) { toast(e.message, true); }
+    await loadFiles();
   }
 
-  async function removeFile(name) {
-    try { await api("DELETE", `/files?name=${encodeURIComponent(name)}`); toast(t("files.deleted")); loadFiles(); }
-    catch (e) { toast(e.message, true); }
-  }
+  // ---- toolbar, selection bar, move bar
+  $("btn-newfolder").onclick = () => startEdit({ kind: "new" });
+  $("btn-refresh").onclick = (e) => busy(e.currentTarget, loadFiles);
+  // while the machine runs, files saved in Isaac Sim arrive in S3 within about 30 s: refresh the list
+  // then too, unless the user is typing a name, choosing a move target or dragging
+  setInterval(() => {
+    if (listing && lastInstance && lastInstance.state === "running" && !editing && !dragged
+        && $("files-move").hidden && !document.hidden && !document.querySelector(".files [data-armed]")) loadFiles();
+  }, 30000);
+  $("sel-all").onchange = (e) => {
+    const { folders, files } = children();
+    selected.clear();
+    if (e.target.checked) [...folders.map((f) => f.path), ...files.map((f) => f.name)].forEach((p) => selected.add(p));
+    renderFiles();
+  };
+  $("btn-sel-clear").onclick = () => { selected.clear(); renderFiles(); };
+  $("btn-sel-delete").onclick = (e) => confirmClick(e.currentTarget, () => removePaths([...selected]),
+    t("files.deleteSelectedHint", { n: selected.size }));
+  $("btn-sel-move").onclick = () => {
+    // every folder except the selected ones, their subfolders and the current folder
+    const blocked = (f) => [...selected].some((p) => isFolder(p) && f.startsWith(p)) || f === cwd;
+    const options = ["", ...listing.folders].filter((f) => !blocked(f))
+      .map((f) => el("option", { value: f, textContent: `/workspace/${f}` }));
+    if (!options.length) { toast(t("files.noTarget"), true); return; }
+    $("move-target").replaceChildren(...options);
+    $("files-move").hidden = false;
+    renderBars();
+    $("move-target").focus();
+  };
+  $("btn-move-cancel").onclick = () => { $("files-move").hidden = true; renderBars(); };
+  $("files-move").onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = e.target.querySelector("button[type=submit]");
+    btn.disabled = true;
+    await moveItems([...selected], $("move-target").value);
+    btn.disabled = false;
+  };
 
+  // ---- upload: files, a chosen folder, or files and folders dropped on the drop zone; all into cwd
   function putWithProgress(url, file, onProgress) {
     return new Promise((resolve, reject) => {
       const x = new XMLHttpRequest();
@@ -423,31 +688,69 @@
     });
   }
 
-  async function upload(fileList) {
+  // items: [{ file, path }] with path relative to cwd; dirs: folder paths (to keep empty dropped folders)
+  async function upload(items, dirs = []) {
+    const base = cwd;
     const list = $("uploads");
-    for (const file of fileList) {
-      const name = file.webkitRelativePath || file.name;
+    const one = async ({ file, path }) => {
+      const name = base + path;
       const pct = el("span", { textContent: "0 %" });
       const row = el("li", {}, el("span", { textContent: name }), pct);
       list.append(row);
       try {
         if (file.size > 5 * 1024 ** 3) throw new Error(t("files.tooLarge"));
-        const { url } = await api("POST", "/files/upload-url", { name });
+        const { url } = await api("POST", "/files/upload-url", { name }).catch((e) => { throw new Error(fileError(e)); });
         await putWithProgress(url, file, (p) => (pct.textContent = `${Math.round(p * 100)} %`));
         row.remove();
       } catch (e) {
         pct.textContent = t("files.error");
         toast(`${name}: ${e.message}`, true);
       }
+    };
+    const queue = [...items];
+    await Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => {
+      while (queue.length) await one(queue.shift());
+    }));
+    for (const d of dirs) {
+      if (!items.some((i) => i.path.startsWith(d))) {
+        await api("POST", "/files/folder", { path: base + d }).catch((e) => toast(`${base + d}: ${fileError(e)}`, true));
+      }
     }
-    loadFiles();
+    await loadFiles();
   }
 
-  $("file-input").onchange = (e) => { upload([...e.target.files]); e.target.value = ""; };
+  // reads a dropped folder recursively (File and Directory Entries API)
+  async function readEntry(entry, prefix, items, dirs) {
+    if (entry.isFile) {
+      const file = await new Promise((res, rej) => entry.file(res, rej));
+      items.push({ file, path: prefix + entry.name });
+    } else if (entry.isDirectory) {
+      const dir = `${prefix}${entry.name}/`;
+      dirs.push(dir);
+      const reader = entry.createReader();
+      for (;;) {
+        const batch = await new Promise((res, rej) => reader.readEntries(res, rej));   // returns at most ~100 at a time
+        if (!batch.length) break;
+        for (const child of batch) await readEntry(child, dir, items, dirs);
+      }
+    }
+  }
+
+  $("file-input").onchange = (e) => { upload([...e.target.files].map((file) => ({ file, path: file.name }))); e.target.value = ""; };
   const dz = $("dropzone");
-  ["dragenter", "dragover"].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.add("over"); }));
-  ["dragleave", "drop"].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.remove("over"); }));
-  dz.addEventListener("drop", (e) => upload([...e.dataTransfer.files]));
+  const externalDrag = (e) => !dragged && e.dataTransfer.types.includes("Files");
+  ["dragenter", "dragover"].forEach((ev) => dz.addEventListener(ev, (e) => { if (externalDrag(e)) { e.preventDefault(); dz.classList.add("over"); } }));
+  ["dragleave", "drop"].forEach((ev) => dz.addEventListener(ev, () => dz.classList.remove("over")));
+  dz.addEventListener("drop", async (e) => {
+    if (!externalDrag(e)) return;
+    e.preventDefault();
+    const entries = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+    if (!entries.length) { upload([...e.dataTransfer.files].map((file) => ({ file, path: file.name }))); return; }
+    const items = [], dirs = [];
+    try { for (const entry of entries) await readEntry(entry, "", items, dirs); }
+    catch (err) { toast(err.message, true); return; }
+    upload(items, dirs);
+  });
 
   // ------------------------------------------------------------ Admin
   const INST_PILL = { running: "ok", pending: "busy", stopping: "busy" };
@@ -516,17 +819,28 @@
     if (v === "admin") loadAdmin();
   }));
 
+  // ------------------------------------------------------------ Theme
+  // Light is the default; a dark choice is remembered in the browser and applied by the script in <head>
+  // before the first paint. The operating system's light/dark setting is ignored.
+  const THEME_KEY = "theme";
+  function setTheme(theme, save = true) {
+    if (theme === "dark") document.documentElement.dataset.theme = "dark";
+    else delete document.documentElement.dataset.theme;
+    document.querySelectorAll("[data-theme-set]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.themeSet === theme));
+    if (save) { try { localStorage.setItem(THEME_KEY, theme); } catch { /* not remembered, still switched */ } }
+  }
+  document.querySelectorAll("[data-theme-set]").forEach((b) => (b.onclick = () => setTheme(b.dataset.themeSet)));
+  setTheme(document.documentElement.dataset.theme === "dark" ? "dark" : "light", false);   // sync the buttons
+
   // ------------------------------------------------------------ Language
   // Re-render everything in the new language without a reload.
   function applyLanguage() {
-    document.querySelectorAll("[data-armed]").forEach((b) => {   // cancel pending "click again" confirmations
-      clearTimeout(b._disarm); delete b.dataset.armed; b.textContent = b._label;
-    });
+    document.querySelectorAll("[data-armed]").forEach(disarm);   // cancel pending "click again" confirmations
     i18n.applyStatic({ max: maxHours });
     if (!$("rs-sent").closest("form").hidden) renderCodeSent();
     authMsg("");
     if (lastInstance) renderInstance(lastInstance);
-    if (lastFiles) renderFiles(lastFiles);
+    if (listing) renderFiles();
     if ($("m-log").open) loadLog();
     if (!$("view-admin").hidden) loadAdmin();
   }

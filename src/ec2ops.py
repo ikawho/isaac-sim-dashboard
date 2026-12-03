@@ -1,4 +1,5 @@
 """EC2 operations: one Isaac Sim instance + its own security group per user."""
+import gzip
 import json
 import os
 import time
@@ -21,6 +22,7 @@ ZONES = dict(zip(SUBNETS, os.environ.get("SUBNET_ZONES", "").split(","))) if os.
 LT_ID = os.environ["LAUNCH_TEMPLATE_ID"]
 LT_VERSION = os.environ["LAUNCH_TEMPLATE_VERSION"]
 IMAGE = os.environ["ISAAC_IMAGE"]
+CREDENTIALS_URL = os.environ.get("CREDENTIALS_URL", "")   # credential broker, see credentials.py
 REGION = os.environ["AWS_REGION"]
 # Preferred type first, then fallback types (when capacity or quota is missing)
 INSTANCE_TYPES = list(dict.fromkeys(t.strip() for t in os.environ["INSTANCE_TYPES"].split(",") if t.strip()))
@@ -32,6 +34,11 @@ STREAM_PORTS = [("tcp", 8210), ("tcp", 49100), ("udp", 47998)]
 RETRYABLE = {"InsufficientInstanceCapacity", "Unsupported", "InsufficientCapacity",
              "InsufficientHostCapacity", "InvalidParameterValue"}
 QUOTA = {"VcpuLimitExceeded", "InstanceLimitExceeded"}
+# Machines set up since the credential broker carry this tag. Older ones still expect S3 rights in
+# their own role, which it no longer has: they could neither sync files nor report their status.
+FILES_ACCESS_TAG, FILES_ACCESS = "FilesAccess", "broker"
+OUTDATED_MSG = ("This machine was set up by an older version of the dashboard and can't reach your files "
+                "anymore. Please delete it (your stored files are kept) and start a new one.")
 QUOTA_MSG = ("The vCPU quota for G instances is exhausted. "
              "Please increase 'Running On-Demand G and VT instances' in Service Quotas.")
 
@@ -123,9 +130,11 @@ def _user_data(owner):
     path = os.path.join(os.path.dirname(__file__), "userdata.sh")
     with open(path, encoding="utf-8") as f:
         script = f.read()
-    for k, v in {"__OWNER__": owner, "__BUCKET__": BUCKET, "__REGION__": REGION, "__IMAGE__": IMAGE}.items():
+    for k, v in {"__OWNER__": owner, "__BUCKET__": BUCKET, "__REGION__": REGION, "__IMAGE__": IMAGE,
+                 "__CREDENTIALS_URL__": CREDENTIALS_URL}.items():
         script = script.replace(k, v)
-    return script
+    # EC2 accepts at most 16 KB of user data; cloud-init unpacks gzip by itself
+    return gzip.compress(script.encode(), mtime=0)
 
 
 # ---------------------------------------------------------------- Capacity search log
@@ -185,6 +194,7 @@ def launch(owner, email, search=None):
         {"Key": "Project", "Value": PROJECT},
         {"Key": "Owner", "Value": owner},
         {"Key": "OwnerEmail", "Value": email or ""},
+        {"Key": FILES_ACCESS_TAG, "Value": FILES_ACCESS},
     ]
     errors = []
     for itype in INSTANCE_TYPES:
@@ -294,6 +304,8 @@ def start(owner, email, ip):
     if state in ("pending", "running"):
         allow_only_ip(inst["SecurityGroups"][0]["GroupId"], ip)
         return status(owner)
+    if inst and _tags(inst).get(FILES_ACCESS_TAG) != FILES_ACCESS:
+        raise ApiError(409, OUTDATED_MSG)
     req = _get_launch(owner)
     if req and req.get("phase") == "requesting":
         return status(owner)  # a start is already in progress
@@ -447,6 +459,8 @@ def status(owner):
     last_error = req.get("detail") if req and req.get("phase") == "error" and state in ("none", "stopped") else None
     if not inst:
         return {"state": "none", "lastError": last_error, "search": search}
+    if state == "stopped" and _tags(inst).get(FILES_ACCESS_TAG) != FILES_ACCESS:
+        last_error = OUTDATED_MSG   # shown before the user clicks Start (which refuses it)
     out = describe(inst)
     out["lastError"] = last_error
     out["search"] = search

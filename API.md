@@ -138,10 +138,13 @@ All endpoints that read a JSON body can also return:
 | `POST` | [`/instance/stop`](#post-instancestop) | Stops your machine, keeping its disk | |
 | `POST` | [`/instance/terminate`](#post-instanceterminate) | Deletes your machine and its disk | |
 | `POST` | [`/instance/allow-ip`](#post-instanceallow-ip) | Lets your current IP address reach the stream | |
-| `GET` | [`/files`](#get-files) | Lists your files | |
+| `GET` | [`/files`](#get-files) | Lists your files and folders | |
 | `POST` | [`/files/upload-url`](#post-filesupload-url) | Returns a temporary upload link for one file | |
 | `GET` | [`/files/download-url`](#get-filesdownload-url) | Returns a temporary download link for one file | |
-| `DELETE` | [`/files`](#delete-files) | Deletes one file | |
+| `POST` | [`/files/folder`](#post-filesfolder) | Creates a folder | |
+| `POST` | [`/files/delete`](#post-filesdelete) | Deletes files and folders | |
+| `DELETE` | [`/files`](#delete-files) | Deletes one file (older form) | |
+| `POST` | [`/files/move`](#post-filesmove) | Moves or renames files and folders | |
 | `GET` | [`/admin/users`](#get-adminusers) | Lists all users | Yes |
 | `POST` | [`/admin/users`](#post-adminusers) | Invites a new user by email | Yes |
 | `POST` | [`/admin/users/{username}`](#post-adminusersusername) | Changes a user's admin rights or enables/disables them | Yes |
@@ -295,7 +298,7 @@ The request returns immediately. The search for a free GPU machine runs in the b
 | Current state | Effect |
 |---|---|
 | `none` (no machine) | Searches for a free GPU machine across all configured machine types and availability zones, and creates it. The response has `state: "requesting"`. |
-| `stopped` | Restarts the machine in its own zone; it switches to a fallback machine type if its own type has no capacity. The response has `state: "requesting"`. |
+| `stopped` | Restarts the machine in its own zone; it switches to a fallback machine type if its own type has no capacity. The response has `state: "requesting"`. A machine set up by an older version (v1.2 or older) isn't restarted; see the `409` below. |
 | `requesting` (a start is already running) | Nothing new starts. Returns the current status. |
 | `pending` or `running` | Nothing starts. The firewall is set to the caller's IP address (like [`allow-ip`](#post-instanceallow-ip)), and the current status is returned. |
 | `stopping` | Fails with `409`. |
@@ -309,6 +312,7 @@ In every case that starts something, the machine's firewall is set to the caller
 | Status | Body | Cause |
 |---|---|---|
 | `409` | `{"error":"The instance is currently stopping. Please wait a moment and start it again."}` | The machine is shutting down. Wait until `GET /instance` shows `stopped`, then retry. |
+| `409` | `{"error":"This machine was set up by an older version of the dashboard and can't reach your files anymore. Please delete it (your stored files are kept) and start a new one."}` | The stopped machine was created with v1.2 or older and can't use the storage anymore. Call [`POST /instance/terminate`](#post-instanceterminate), then start again. `GET /instance` shows the same text in `lastError` while such a machine is stopped. |
 
 **Failures during the background search** don't appear in this response. `GET /instance` then shows `state` `none` or `stopped`, with the reason in `lastError` and the full search result in `search`. These messages stay visible for one hour:
 
@@ -445,25 +449,44 @@ curl -sS -X POST "$API/instance/allow-ip" -H "Authorization: Bearer $TOKEN" | jq
 
 ## Files
 
-Each user has a private file storage area, and the user's machine keeps a copy of it in `/workspace`:
+Each user has a private file storage area with files and folders. While the user's machine runs, its folder `/workspace` and the storage area are **kept equal in both directions about every 30 seconds**:
 
-- **Storage to machine:** files are copied once, while the machine starts (phase `syncing`). A file you upload while the machine is running appears there only after the next start.
-- **Machine to storage:** new and changed files are copied back every 2 minutes and when the machine stops.
-- **Deletions are not copied in either direction.**
+- Files you upload, move, rename or delete through the API change in `/workspace` within about 30 seconds.
+- Files saved, moved or deleted in `/workspace` (for example from Isaac Sim) change in the storage area within about 30 seconds.
+- While the machine is stopped, changes through the API are applied when it starts again (phase `syncing`).
+- If a file was changed on both sides between two syncs, the newer version keeps the name and the older one is kept as `<name>.conflict1`.
 
-**File names** are paths relative to your storage area, for example `scene.usd` or `robots/arm/arm.usd`:
+Machines created before this version used a one-way copy and can't reach the storage anymore. Delete and recreate such a machine once; your stored files are kept.
 
-- Use `/` to create folders.
+**Only your own machine reaches your files.** Code running on a machine (for example Python in Isaac Sim) can list, read, write and delete only its owner's storage area. It gets short-lived keys for exactly that area from the dashboard, not through this API, and can't reach other users' files. The API itself always works on the signed-in user's own area.
+
+**Paths** are relative to your storage area, for example `scene.usd` or `robots/arm/arm.usd`:
+
+- **Folders end with `/`**, for example `robots/` or `robots/arm/`. File paths never end with `/`.
 - A leading `/` is ignored.
-- A name must not be empty.
-- A name must not point outside your area (for example `../other.usd`).
-- A name must be at most 900 characters long.
+- A path must not be empty and must not contain empty parts (`a//b`), `.` or `..`, backslashes or control characters.
+- A path must not point outside your area (for example `../other.usd`).
+- A path must be at most 900 bytes long.
+- A file and a folder can't have the same name in the same place, and nothing can be stored below a file.
+- `.isaac-sync` at the top is used by the machine's sync. The API hides it and refuses to change it.
+
+**Folders:** the storage (Amazon S3) has no real folders. A folder exists while files are stored below it. An empty folder is kept as a marker object named like the folder (`robots/`), and the API writes that marker when you delete or move the last item out of a folder, so the folder stays, like on a normal disk.
 
 Uploads and downloads don't go through the API. The API gives you a temporary direct link to the storage (Amazon S3), and you send the file to that link or fetch it from there. Each link works for **15 minutes**, for one file.
 
+**Common errors of the file endpoints:**
+
+| Status | Body (examples) | Cause |
+|---|---|---|
+| `400` | `{"error":"Invalid path."}` | A path breaks the [path rules](#files). |
+| `400` | `{"error":"Invalid file name: it ends with '/'."}` | A folder path was given where a file path is needed. |
+| `400` | `{"error":"Path is too long."}` | The path has more than 900 bytes. |
+| `400` | `{"error":"'.isaac-sync' is used by the workspace sync and can't be changed."}` | The path is `.isaac-sync` or below it. |
+| `409` | `{"error":"A folder named 'robots' already exists."}` | The target name is taken by a folder or a file, or a part of the path is a file. |
+
 ### `GET /files`
 
-Lists all files in your storage area, sorted by name, ignoring case.
+Lists all files and folders in your storage area, sorted by path, ignoring case.
 
 **Authentication:** any signed-in user.
 
@@ -473,10 +496,13 @@ Lists all files in your storage area, sorted by name, ignoring case.
 
 | Field | Type | Description |
 |---|---|---|
-| `files` | array | One object per file. Empty if you have no files. |
+| `files` | array | One object per file. Empty if you have no files. Folder markers are not listed here. |
 | `files[].name` | string | The file's path relative to your storage area. |
 | `files[].size` | integer | Size in bytes. |
 | `files[].lastModified` | string | When the file was last written (ISO 8601). |
+| `folders` | array of strings | Every folder, ending with `/`: empty folders (markers) and all folders that files are stored in, at every level. |
+| `totalSize` | integer | Sum of all file sizes in bytes. |
+| `count` | integer | Number of files. |
 
 **Errors:** only the [common errors](#errors).
 
@@ -490,12 +516,14 @@ curl -sS "$API/files" -H "Authorization: Bearer $TOKEN"
 {"files": [
   {"name": "robots/arm/arm.usd", "size": 2483021, "lastModified": "2026-11-10T14:22:05+00:00"},
   {"name": "scene.usd", "size": 104857, "lastModified": "2026-11-11T08:01:44+00:00"}
-]}
+ ],
+ "folders": ["maps/", "robots/", "robots/arm/"],
+ "totalSize": 2587878, "count": 2}
 ```
 
 ### `POST /files/upload-url`
 
-Returns a temporary link for uploading one file to your storage area.
+Returns a temporary link for uploading one file to your storage area. Folders in the path are created as needed.
 
 If a file with the same name exists, uploading replaces it.
 
@@ -505,7 +533,7 @@ If a file with the same name exists, uploading replaces it.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `name` | string | Required | The name the file should have, following the [file name rules](#files). |
+| `name` | string | Required | The file's path, following the [path rules](#files), for example `scenes/warehouse.usd`. |
 
 **Response:** `200 OK`
 
@@ -513,12 +541,7 @@ If a file with the same name exists, uploading replaces it.
 |---|---|---|
 | `url` | string | Upload link, valid for 15 minutes. Send the file content to it with an HTTP `PUT` request, with no `Authorization` header. A single upload can be up to 5 GB. |
 
-**Errors:**
-
-| Status | Body | Cause |
-|---|---|---|
-| `400` | `{"error":"Invalid file name."}` | `name` is missing or empty, points outside your storage area, or is longer than 900 characters. |
-| `400` | `{"error":"Invalid JSON in request body."}` | The body isn't valid JSON. |
+**Errors:** the [common errors of the file endpoints](#files), for example `409` when a folder has the same name, and `400` `{"error":"Invalid JSON in request body."}`.
 
 When the upload itself (the `PUT` to `url`) fails, S3 answers with an XML error instead. The most common one is `403 AccessDenied` with `Request has expired`: the link is older than 15 minutes, so request a new one.
 
@@ -548,7 +571,7 @@ Returns a temporary link for downloading one file from your storage area.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
-| `name` | string | Required | The file's name as returned by [`GET /files`](#get-files). URL-encode it. |
+| `name` | string | Required | The file's path as returned by [`GET /files`](#get-files). URL-encode it. |
 
 **Response:** `200 OK`
 
@@ -556,11 +579,7 @@ Returns a temporary link for downloading one file from your storage area.
 |---|---|---|
 | `url` | string | Download link, valid for 15 minutes. Fetch it with an HTTP `GET` request, with no `Authorization` header. Browsers save the file under its own name. |
 
-**Errors:**
-
-| Status | Body | Cause |
-|---|---|---|
-| `400` | `{"error":"Invalid file name."}` | `name` is missing or empty, points outside your storage area, or is longer than 900 characters. |
+**Errors:** the `400` [common errors of the file endpoints](#files).
 
 The API doesn't check whether the file exists. For a file that doesn't exist, the link itself fails with an S3 `404 NoSuchKey` error.
 
@@ -573,11 +592,76 @@ DOWNLOAD_URL=$(curl -sS -G "$API/files/download-url" \
 curl -sS --fail -o warehouse.usd "$DOWNLOAD_URL" && echo "downloaded"
 ```
 
+### `POST /files/folder`
+
+Creates an empty folder. Missing parent folders are created with it. If the folder already exists, nothing changes.
+
+**Authentication:** any signed-in user.
+
+**Request body** (`Content-Type: application/json`):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `path` | string | Required | The folder's path. The trailing `/` is optional here. |
+
+**Response:** `200 OK`
+
+| Field | Type | Description |
+|---|---|---|
+| `folder` | string | The folder's path, ending with `/`. |
+| `created` | boolean | `false` if the folder already existed. |
+
+**Errors:** the [common errors of the file endpoints](#files), for example `409` when a file has the same name.
+
+**Example:**
+
+```bash
+curl -sS -X POST "$API/files/folder" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"path": "scenes/maps"}'
+```
+
+```json
+{"folder": "scenes/maps/", "created": true}
+```
+
+### `POST /files/delete`
+
+Deletes files and folders. **A folder is deleted with everything in it.** The folders the deleted items were in stay, even when they become empty.
+
+Paths that don't exist are skipped without an error.
+
+**Authentication:** any signed-in user.
+
+**Request body** (`Content-Type: application/json`):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `paths` | array of strings | Required | 1 to 1000 paths. Folder paths must end with `/`. |
+
+**Response:** `200 OK`
+
+| Field | Type | Description |
+|---|---|---|
+| `deleted` | integer | Number of stored objects deleted: files plus folder markers. |
+
+**Errors:** the `400` [common errors of the file endpoints](#files), and `400` `{"error":"'paths' must be a non-empty list."}` or `{"error":"At most 1000 items per request."}`.
+
+**Example:**
+
+```bash
+curl -sS -X POST "$API/files/delete" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"paths": ["notes.txt", "old-scenes/"]}'
+```
+
+```json
+{"deleted": 14}
+```
+
 ### `DELETE /files`
 
-Deletes one file from your storage area.
-
-This only deletes the stored copy. If your machine, running or stopped, still has the file in `/workspace`, the machine uploads it again at its next sync. Delete the file on the machine as well, or delete the machine first.
+Deletes one file. Kept for older clients; [`POST /files/delete`](#post-filesdelete) does the same for several files and for folders.
 
 **Authentication:** any signed-in user.
 
@@ -585,7 +669,7 @@ This only deletes the stored copy. If your machine, running or stopped, still ha
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
-| `name` | string | Required | The file's name as returned by [`GET /files`](#get-files). URL-encode it. |
+| `name` | string | Required | The file's path as returned by [`GET /files`](#get-files). URL-encode it. |
 
 **Response:** `200 OK`
 
@@ -593,11 +677,7 @@ This only deletes the stored copy. If your machine, running or stopped, still ha
 |---|---|---|
 | `deleted` | boolean | Always `true`. This is also returned when no file with that name existed. |
 
-**Errors:**
-
-| Status | Body | Cause |
-|---|---|---|
-| `400` | `{"error":"Invalid file name."}` | `name` is missing or empty, points outside your storage area, or is longer than 900 characters. |
+**Errors:** the `400` [common errors of the file endpoints](#files).
 
 **Example:**
 
@@ -609,6 +689,55 @@ curl -sS -G -X DELETE "$API/files" \
 
 ```json
 {"deleted": true}
+```
+
+### `POST /files/move`
+
+Moves or renames files and folders. A rename is a move within the same folder. A folder is moved with everything in it.
+
+Each stored object is copied to its new place and then deleted at the old one, so an interrupted move never loses data; at worst an object exists in both places. The folders the items were moved out of stay, even when they become empty.
+
+**Long moves:** the API stops starting new copies after about 20 seconds and answers `"remaining": true`. Send the **same request again with `"resume": true`** until `remaining` is `false`. With `resume`, the existence checks are skipped, because the targets were partly created by the earlier call. If the API answers `503` or `504` (gateway timeout, possible for very large files), the move continues in the background: wait a few seconds and send the request again with `"resume": true`.
+
+**Authentication:** any signed-in user.
+
+**Request body** (`Content-Type: application/json`):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `moves` | array | Required | 1 to 1000 moves. |
+| `moves[].from` | string | Required | Current path. Folder paths end with `/`. |
+| `moves[].to` | string | Required | New path: a file path for a file, a folder path ending with `/` for a folder. The new path's parent folder doesn't need to exist. |
+| `resume` | boolean | Optional | `true` to continue a move that answered `remaining: true`. Default `false`. |
+
+**Response:** `200 OK`
+
+| Field | Type | Description |
+|---|---|---|
+| `moved` | integer | Number of stored objects moved by this call. |
+| `remaining` | boolean | `true` if the move isn't finished; send the request again with `"resume": true`. |
+
+**Errors:** the [common errors of the file endpoints](#files), and:
+
+| Status | Body (examples) | Cause |
+|---|---|---|
+| `400` | `{"error":"Move a folder to a folder path (ending with '/') and a file to a file path."}` | `from` and `to` are not both files or both folders. |
+| `400` | `{"error":"Cannot move the folder 'scenes' into itself."}` | `to` is the folder itself or inside it. |
+| `404` | `{"error":"'old.usd' does not exist."}` | Nothing exists at `from`. |
+| `409` | `{"error":"A file named 'scene.usd' already exists."}` | Something exists at `to`. Moves never overwrite. |
+| `409` | `{"error":"Two items would get the same name."}` | Two moves in the request have the same `to`. |
+
+**Example:** rename a file, and move a folder into another folder:
+
+```bash
+curl -sS -X POST "$API/files/move" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"moves": [{"from": "scene.usd", "to": "warehouse.usd"},
+                 {"from": "robots/", "to": "scenes/robots/"}]}'
+```
+
+```json
+{"moved": 4, "remaining": false}
 ```
 
 ---
@@ -660,9 +789,9 @@ curl -sS "$API/admin/users" -H "Authorization: Bearer $TOKEN"
 
 ### `POST /admin/users`
 
-Creates a user account and sends the user an invitation email with a temporary password.
+Creates a user account and sends the user an invitation email with a registration code (Cognito's temporary password).
 
-The temporary password is valid for 7 days; the user must set a new password at first sign-in.
+The registration code has 12 letters and digits and is valid for 7 days. The user signs in with it as the password and must set a new password at first sign-in.
 
 **Request body** (`Content-Type: application/json`):
 

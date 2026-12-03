@@ -1,0 +1,4 @@
+moto[ec2,iam,s3,sts]>=5
+boto3
+pytest
+pyyaml
