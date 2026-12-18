@@ -1,6 +1,6 @@
 # Isaac Sim Dashboard API v1.0
 
-The dashboard web page uses this HTTP API for all of its work. Your own scripts and tools can call it to do the same things: start and stop a user's Isaac Sim GPU machine, read its setup progress, manage the user's private files and, for administrators, manage users and all machines.
+The dashboard web page uses this HTTP API for all of its work. Your own scripts and tools can call it to do the same things: start and stop a user's Isaac Sim GPU machine, read its setup progress, manage the user's private files, turn recordings into a 3D environment with the pipeline and, for administrators, manage users and all machines.
 
 Every installation has its own API. All requests and responses use JSON, with UTF-8 encoding.
 
@@ -11,8 +11,9 @@ Every installation has its own API. All requests and responses use JSON, with UT
 - [Account](#account): `GET /me`
 - [Machine](#machine): `/instance`, `/instance/log`, `/instance/start`, `/instance/stop`, `/instance/terminate`, `/instance/allow-ip`
 - [Files](#files): `/files`, `/files/upload-url`, `/files/download-url`
+- [Pipeline](#pipeline): `/pipeline/jobs`
 - [Administration](#administration): `/admin/users`, `/admin/instances`
-- [Shared objects](#shared-objects): Machine status, Capacity search
+- [Shared objects](#shared-objects): Machine status, Capacity search, Pipeline job
 
 ---
 
@@ -145,6 +146,13 @@ All endpoints that read a JSON body can also return:
 | `POST` | [`/files/delete`](#post-filesdelete) | Deletes files and folders | |
 | `DELETE` | [`/files`](#delete-files) | Deletes one file (older form) | |
 | `POST` | [`/files/move`](#post-filesmove) | Moves or renames files and folders | |
+| `GET` | [`/pipeline/jobs`](#get-pipelinejobs) | Returns the pipeline's state and your jobs | |
+| `POST` | [`/pipeline/jobs`](#post-pipelinejobs) | Starts a pipeline job | |
+| `GET` | [`/pipeline/jobs/{id}`](#get-pipelinejobsid) | Returns one job | |
+| `GET` | [`/pipeline/jobs/{id}/log`](#get-pipelinejobsidlog) | Returns the job machine's log | |
+| `GET` | [`/pipeline/jobs/{id}/download-url`](#get-pipelinejobsiddownload-url) | Returns a temporary download link for a job's file | |
+| `POST` | [`/pipeline/jobs/{id}/cancel`](#post-pipelinejobsidcancel) | Cancels a running job | |
+| `DELETE` | [`/pipeline/jobs/{id}`](#delete-pipelinejobsid) | Deletes a finished job | |
 | `GET` | [`/admin/users`](#get-adminusers) | Lists all users | Yes |
 | `POST` | [`/admin/users`](#post-adminusers) | Invites a new user by email | Yes |
 | `POST` | [`/admin/users/{username}`](#post-adminusersusername) | Changes a user's admin rights or enables/disables them | Yes |
@@ -243,7 +251,7 @@ curl -sS "$API/instance" -H "Authorization: Bearer $TOKEN"
   "allowedIps": ["203.0.113.7"],
   "signalPort": 49100,
   "streamPort": 47998,
-  "maxSessionHours": 8.0
+  "maxSessionHours": 4.0
 }
 ```
 
@@ -342,7 +350,7 @@ curl -sS -X POST "$API/instance/start" -H "Authorization: Bearer $TOKEN"
     "attempts": {}
   },
   "instanceType": null,
-  "maxSessionHours": 8.0
+  "maxSessionHours": 4.0
 }
 ```
 
@@ -382,7 +390,7 @@ curl -sS -X POST "$API/instance/stop" -H "Authorization: Bearer $TOKEN"
 ```
 
 ```json
-{"state": "stopping", "instanceId": "i-0123456789abcdef0", "instanceType": "g6e.2xlarge", "zone": "eu-central-1a", "publicIp": null, "launchTime": "2026-11-11T09:02:11+00:00", "owner": "a1b2c3d4-0000-4000-8000-123456789abc", "ownerEmail": "user@example.com", "runningHours": null, "lastError": null, "search": null, "allowedIps": ["203.0.113.7"], "signalPort": 49100, "streamPort": 47998, "maxSessionHours": 8.0}
+{"state": "stopping", "instanceId": "i-0123456789abcdef0", "instanceType": "g6e.2xlarge", "zone": "eu-central-1a", "publicIp": null, "launchTime": "2026-11-11T09:02:11+00:00", "owner": "a1b2c3d4-0000-4000-8000-123456789abc", "ownerEmail": "user@example.com", "runningHours": null, "lastError": null, "search": null, "allowedIps": ["203.0.113.7"], "signalPort": 49100, "streamPort": 47998, "maxSessionHours": 4.0}
 ```
 
 ### `POST /instance/terminate`
@@ -742,6 +750,126 @@ curl -sS -X POST "$API/files/move" \
 
 ---
 
+## Pipeline
+
+The pipeline turns recordings of a real room (videos, photos or 360° shots) into a 3D environment, a Gaussian splat `scene.ply`, and on request a USD file `scene.usd` of it for Isaac Sim 6 or newer. It runs the pipeline in `pipeline/`, whose contract is `pipeline/vertrag/VERTRAG.md`, and the converter in `convert/`.
+
+- Each **job** runs on its own GPU machine, which deletes itself at the end. It is separate from the user's Isaac Sim machine and doesn't appear in [`GET /instance`](#get-instance).
+- Each user can have **one job at a time**. Jobs of other users are invisible.
+- The recordings are read from a folder of the user's [files](#files). On success, the result is written to the user's files under `pipeline/<name>/`, so it appears in `/workspace/pipeline/<name>/` on the Isaac Sim machine. Which files depends on the job's `output`: `scene.ply` and `sparse_points.ply`, `scene.usd`, or all three. The job's `files` lists them.
+- A job takes about 30–90 minutes. Progress is updated about every 15 seconds.
+- Texts written by the pipeline itself (`message`, `error.message`, `error.hint`, `warnings[].message`) are German, as the pipeline writes them.
+
+**Common errors of the pipeline endpoints:**
+
+| Status | Body (examples) | Cause |
+|---|---|---|
+| `404` | `{"error":"Job not found."}` | No job with this `id` exists for the signed-in user. |
+
+### `GET /pipeline/jobs`
+
+Returns whether the pipeline is ready and the signed-in user's jobs, newest first (at most 30).
+
+**Authentication:** any signed-in user.
+
+**Request parameters:** none.
+
+**Response:** `200 OK`
+
+| Field | Type | Description |
+|---|---|---|
+| `setup.ready` | boolean | `true` when the pipeline's images are built. Jobs can only be started then. |
+| `setup.tag` | string or `null` | Version tag of the images in use. |
+| `setup.building` | boolean | `true` while new images are being built (after `./isaac.sh up` with a changed pipeline). |
+| `setup.buildFailed` | boolean | `true` when the last image build failed. Images built earlier, if any, are still used. |
+| `jobs` | array | [Job](#pipeline-job) objects. |
+
+**Errors:** only the [common errors](#errors).
+
+**Example:**
+
+```bash
+curl -sS "$API/pipeline/jobs" -H "Authorization: Bearer $TOKEN"
+```
+
+```json
+{"setup": {"ready": true, "tag": "p-8eda432220c0", "building": false, "buildFailed": false},
+ "jobs": [{"id": "20261209-091200-ab12", "name": "Labor", "folder": "Labor/", "status": "running", "progress": 0.47,
+           "stepKey": "training", "stepNumber": 3, "step": "Umgebung berechnen", "eta": 1260, "...": "..."}]}
+```
+
+### `POST /pipeline/jobs`
+
+Starts a job. The answer comes right away with `status` `starting`; the GPU machine is searched for and started in the background, like [`POST /instance/start`](#post-instancestart) does.
+
+**Authentication:** any signed-in user.
+
+**Request body:**
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `folder` | string | Required | Folder of your files with the recordings, ending with `/`, for example `Labor/`. All videos (`.mp4`, `.mov`, `.m4v`, `.mkv`) and photos (`.jpg`, `.jpeg`, `.png`, `.heic`, `.heif`) in it and in its subfolders are used, at most 2000 files and 100 GB. |
+| `name` | string | Required | Name of the job and of the result folder `pipeline/<name>/`: 1–64 letters, digits, spaces, `.`, `_` or `-`, starting with a letter, digit or `_`. |
+| `projection` | string | Optional | `auto` (default) detects 360° recordings by their 2:1 shape, `perspective` for a normal camera, `equirectangular` for a 360° camera. |
+| `quality` | string | Optional | `standard` (default, 60,000 training steps) or `quick` (15,000 steps: sooner, less detail). |
+| `output` | string | Optional | Which files are saved: `ply` (default: `scene.ply` and `sparse_points.ply`), `usd` (`scene.usd`, a `ParticleField3DGaussianSplat` prim at `/World/Scene`, +Z up) or `both`. The dashboard sends `both` unless the user picks something else. If the conversion to USD fails, the job still succeeds and saves the PLY files instead, with the warning `USD_CONVERSION_FAILED`. |
+
+**Response:** `201 Created` with the new [Job](#pipeline-job) object.
+
+**Errors:**
+
+| Status | Body (examples) | Cause |
+|---|---|---|
+| `400` | `{"error":"This folder contains no videos or photos (MP4, MOV, M4V, MKV, JPG, PNG, HEIC)."}` | The folder has no recordings, or doesn't exist. |
+| `400` | `{"error":"At most 2000 recordings per job."}`, `{"error":"The recordings in this folder are larger than 100 GB."}` | The folder has too many or too large recordings. |
+| `400` | `{"error":"Invalid path."}` | `folder` breaks the [path rules](#files). |
+| `400` | `{"error":"Please enter a name of up to 64 letters, digits, spaces, '.', '_' or '-'."}` | `name` is empty or has other characters. |
+| `400` | `{"error":"projection must be auto, perspective or equirectangular."}` | Unknown `projection` (likewise for `quality` and `output`). |
+| `409` | `{"error":"The pipeline is still being set up. Please try again later."}` | The images aren't built yet (`setup.ready` is `false`). |
+| `409` | `{"error":"You already have a pipeline job running. Wait until it has finished or cancel it."}` | Another of your jobs is `starting`, `running` or `cancelling`. |
+| `409` | `{"error":"My files already has a folder 'pipeline/Labor'. Please choose another name."}` | The result folder exists. |
+
+**Example:**
+
+```bash
+curl -sS -X POST "$API/pipeline/jobs" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"folder": "Labor/", "name": "Labor", "projection": "auto", "quality": "quick", "output": "both"}'
+```
+
+### `GET /pipeline/jobs/{id}`
+
+Returns one [Job](#pipeline-job) object. **Errors:** `404` and the [common errors](#errors).
+
+### `GET /pipeline/jobs/{id}/log`
+
+Returns the last 500 lines of the job machine's log, updated about every 15 seconds while the machine runs.
+
+**Response:** `200 OK` with `log` (string, empty until the machine has written one) and `updated` (ISO 8601 or `null`).
+
+### `GET /pipeline/jobs/{id}/download-url`
+
+Returns a temporary download link (15 minutes) for a file of a job.
+
+**Query parameters:** `file`, one of `scene.ply`, `sparse_points.ply` and `scene.usd` (from the result folder in your files), `cameras.json` and `result.json` (the pipeline's own result description, see the contract).
+
+**Response:** `200 OK` with `url`.
+
+**Errors:** `400` for another `file`, `404` when the file doesn't exist (yet).
+
+### `POST /pipeline/jobs/{id}/cancel`
+
+Cancels a job that is `starting` or `running`. The job machine notices this within about 15 seconds and stops the running stage; the job then becomes `cancelled` and the machine deletes itself.
+
+**Response:** `200 OK` with the [Job](#pipeline-job) object, `status` `cancelling`. **Errors:** `409` `{"error":"This job is not running."}`.
+
+### `DELETE /pipeline/jobs/{id}`
+
+Deletes a finished, failed or cancelled job: its description, progress, log and outputs. The result in your files (`pipeline/<name>/`) is kept.
+
+**Response:** `200 OK` with `{"deleted": true}`. **Errors:** `409` `{"error":"Cancel the job first."}` while the job runs.
+
+---
+
 ## Administration
 
 All endpoints in this section require the signed-in user to be in the `admins` group. For everyone else, they return:
@@ -876,7 +1004,7 @@ curl -sS -X POST "$API/admin/users/f9e8d7c6-0000-4000-8000-abcdef012345" \
 
 ### `DELETE /admin/users/{username}`
 
-Permanently deletes a user, their machine, and all of their stored files.
+Permanently deletes a user, their machine, all of their stored files, and their pipeline jobs (a running job machine is deleted too).
 
 This can't be undone.
 
@@ -914,7 +1042,7 @@ curl -sS -X DELETE "$API/admin/users/f9e8d7c6-0000-4000-8000-abcdef012345" \
 
 ### `GET /admin/instances`
 
-Lists every machine of the installation that isn't deleted, with its owner and setup progress.
+Lists every machine of the installation that isn't deleted, with its owner and setup progress: the users' Isaac Sim machines and the pipeline's job machines (`role` `pipeline`).
 
 **Request parameters:** none.
 
@@ -924,7 +1052,7 @@ Lists every machine of the installation that isn't deleted, with its owner and s
 |---|---|---|
 | `instances` | array | One object per machine. |
 
-Each object has the machine fields of the [Machine status](#machine-status) object, from `state` to `viewerUrl`: `state`, `instanceId`, `instanceType`, `zone`, `publicIp`, `launchTime`, `owner`, `ownerEmail` and `runningHours`, plus `phase`, `detail`, `phaseSince` and `viewerUrl` while the machine is running. It doesn't contain `lastError`, `search`, `allowedIps`, `signalPort`, `streamPort` or `maxSessionHours`.
+Each object has the machine fields of the [Machine status](#machine-status) object, from `state` to `viewerUrl`: `state`, `instanceId`, `instanceType`, `zone`, `publicIp`, `launchTime`, `owner`, `ownerEmail` and `runningHours`, plus `phase`, `detail`, `phaseSince` and `viewerUrl` while the machine is running. `role` is `isaac` for an Isaac Sim machine and `pipeline` for a pipeline job machine, which has no `phase`, `detail`, `phaseSince` or `viewerUrl`. It doesn't contain `lastError`, `search`, `allowedIps`, `signalPort`, `streamPort` or `maxSessionHours`.
 
 **Errors:** `403` (see above) and the [common errors](#errors).
 
@@ -952,7 +1080,7 @@ Stops or permanently deletes any user's machine.
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `id` | string | Required | The machine's `instanceId` from [`GET /admin/instances`](#get-admininstances), for example `i-0123456789abcdef0`. |
-| `action` | string | Required | `stop` shuts the machine down and keeps its disk. `terminate` deletes the machine and its disk; the user's files are kept. |
+| `action` | string | Required | `stop` shuts the machine down and keeps its disk. `terminate` deletes the machine and its disk; the user's files are kept. A pipeline job machine can't be stopped: both actions delete it, and its job becomes `failed`. |
 
 **Request parameters:** no query parameters and no body.
 
@@ -1102,3 +1230,41 @@ Describes the most recent search for a free GPU machine. A start tries every mac
   }
 }
 ```
+
+### Pipeline job
+
+Returned by the [`/pipeline/jobs`](#pipeline) endpoints.
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | string | The job's ID, for example `20261209-091200-ab12` (UTC start time and 4 random characters). |
+| `name` | string | The name given at the start. |
+| `folder` | string | Folder of the recordings, for example `Labor/`. |
+| `resultFolder` | string | Where the result is saved in your files, for example `pipeline/Labor/`. |
+| `projection`, `quality`, `output` | string | As given at the start. `output` is `ply` for jobs started before the output choice existed. |
+| `files` | array of strings | The files the job saves (or saved) in `resultFolder`, for example `["scene.ply", "sparse_points.ply", "scene.usd"]`. After a failed conversion to USD it lists the PLY files. |
+| `created` | string | When the job was started (ISO 8601). |
+| `mediaCount`, `mediaBytes` | integer | Number and total size of the recordings in `folder` at the start. |
+| `instanceType` | string or `null` | Type of the job machine, once it was started. |
+| `status` | string | See the next table. |
+| `phase`, `detail` | string or `null` | The job machine's own step and an English description, until the pipeline runs and after it: `setup`, `pulling`, `preparing`, `running`, `converting` (to USD), `uploading`, `done`. |
+| `progress` | number or `null` | Overall progress from 0 to 1, from the pipeline. |
+| `stepNumber`, `stepKey`, `step` | integer, string, string | The pipeline's current step: `1` `preprocess` (preparing the recordings, 10 % of the total), `2` `colmap` (camera positions, 25 %), `3` `training` (the environment, 60 %), `4` `export` (5 %). `step` is the pipeline's German name. |
+| `stepProgress` | number or `null` | Progress of the current step, 0 to 1. |
+| `eta` | number or `null` | Estimated seconds left in the current step. |
+| `message` | string or `null` | The pipeline's latest message (German). |
+| `warnings` | array | Warnings of a finished job: `{code, stage, message}`. The job still succeeded. `USD_CONVERSION_FAILED` (no `stage`, English message) means the USD file couldn't be made and the PLY files were saved instead. |
+| `error` | object or `null` | Why a job failed: `code`, `message` and `hint` (what to change), from the pipeline (German) or the job machine (English). |
+| `metrics` | object or `null` | The pipeline's numbers for a finished job, for example `registered_images`, `gaussians`, `training_seconds`. |
+| `durationSeconds`, `finishedAt` | number, string | Only when the pipeline has finished. |
+
+**`status` values:**
+
+| Value | Meaning |
+|---|---|
+| `starting` | Searching for and starting the job machine. |
+| `running` | The job machine is preparing or the pipeline is running. |
+| `cancelling` | A cancel was requested; the machine is stopping the pipeline. |
+| `succeeded` | Finished. The result is in `resultFolder`. |
+| `failed` | Failed. See `error`. Codes from the job machine: `NO_MACHINE` (no GPU machine was free), `GPU_DRIVER_TOO_OLD`, `INPUT_UNUSABLE` (no usable recordings), `TOOL_MISSING`, `TOOL_FAILED`, `MACHINE_GONE` (the machine ended without a result, for example after `PIPELINE_MAX_HOURS`). All other codes come from the pipeline (contract, section 6). |
+| `cancelled` | Cancelled by the user. |

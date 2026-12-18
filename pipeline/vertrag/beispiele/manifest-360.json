@@ -1,0 +1,33 @@
+{
+  "contract": "umgebung.input/v1",
+  "project_id": "beispielprojekt",
+  "job_id": "job-2026-12-07-002",
+  "capture_type": "360",
+  "media": [
+    {
+      "path": "media/zelle_360.mp4",
+      "kind": "video",
+      "projection": "equirectangular"
+    },
+    {
+      "path": "media/pano_tuer.jpg",
+      "kind": "image",
+      "projection": "equirectangular"
+    },
+    {
+      "path": "media/pano_ecke.jpg",
+      "kind": "image",
+      "projection": "equirectangular"
+    }
+  ],
+  "options": {
+    "preprocess": {
+      "video_360": {
+        "select_fps": 1.5
+      }
+    },
+    "training": {
+      "step_budget": 80000
+    }
+  }
+}

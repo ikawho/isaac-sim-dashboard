@@ -1,0 +1,5 @@
+# Stufe colmap (Python im COLMAP-Container, Ubuntu 24.04 / Python 3.12).
+# pycolmap liest nur. 4.2.0 ist das Release, auf das der Snapshot 4.2.0.dev0 (Commit fff58c7) hinführt:
+# Modell-Dateiformat, Datenbankschema und Kameramodelle sind zwischen beiden unverändert.
+pycolmap==4.2.0
+numpy==2.5.5

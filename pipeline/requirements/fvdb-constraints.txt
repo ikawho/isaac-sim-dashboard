@@ -1,0 +1,7 @@
+# Optionale Festlegung aller Python-Pakete im fVDB-Container (pip-Constraints, übergeben mit -c beim
+# fVDB-Schritt im docker/fvdb.Dockerfile). Leer = nur die direkten Versionen aus dem Dockerfile sind fest.
+#
+# Für reproduzierbare Builds nach einem erfolgreich getesteten Build dessen Paketliste übernehmen:
+#   docker run --rm --entrypoint cat umgebung-fvdb:1.1.0 /opt/fvdb-python-packages.txt \
+#     | grep -v " @ " > requirements/fvdb-constraints.txt
+# (Zeilen mit " @ " sind Direktverweise, die pip in Constraints nicht erlaubt.)

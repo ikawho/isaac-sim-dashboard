@@ -6,6 +6,7 @@ import boto3
 from botocore.exceptions import ClientError
 
 import ec2ops
+import pipeline
 from common import ApiError, body, is_admin, require_admin, route, user_sub, username, wrap
 
 POOL = os.environ["USER_POOL_ID"]
@@ -61,6 +62,7 @@ def _delete_user_data(sub):
     inst = ec2ops.find_instance(sub)
     if inst:
         ec2ops.terminate_instance(inst)
+    pipeline.delete_user(sub)
     prefix = f"users/{sub}/"
     for page in s3.get_paginator("list_objects_v2").paginate(Bucket=BUCKET, Prefix=prefix):
         keys = [{"Key": o["Key"]} for o in page.get("Contents", [])]
@@ -122,13 +124,15 @@ def _handle(event):
         return 200, {"deleted": True}
 
     if r == "GET /admin/instances":
-        return 200, {"instances": [ec2ops.describe(i) for i in ec2ops.list_instances()]}
+        return 200, {"instances": [ec2ops.describe(i) for i in ec2ops.list_instances(kind="all")]}
 
     if r == "POST /admin/instances/{id}/{action}":
         inst = ec2ops.get_project_instance(params["id"])
         action = params["action"]
-        if action == "stop":
+        if action == "stop" and not ec2ops.is_pipeline(inst):
             ec2ops.stop_instance(inst)
+        elif action == "stop":   # a pipeline machine can't be resumed: stopping it ends the job
+            ec2ops.terminate_instance(inst)
         elif action == "terminate":
             ec2ops.terminate_instance(inst)
         else:

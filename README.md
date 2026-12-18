@@ -1,17 +1,16 @@
-# Isaac Sim Dashboard v1.3
+# Isaac Sim Dashboard v2.0
 
 Isaac Sim Dashboard is a web page where each user signs in and starts their own cloud GPU machine running NVIDIA Isaac Sim with one click. Isaac Sim then runs in a browser tab, streamed from the machine. Use it when you need Isaac Sim but don't have a suitable NVIDIA RTX workstation, or when several people need their own Isaac Sim without sharing one computer. Every user gets private file storage that appears inside Isaac Sim, and administrators can invite users and see every machine. The whole setup lives in your own AWS account. You install it with one command and remove it with one command, both run from AWS CloudShell, a terminal in the browser that comes with every AWS account.
 
-## What's new in v1.3
+## What's new in v2.0
 
-- **File manager in My files.** Create folders, rename, move and delete files and folders, select several items at once, upload whole folders by dragging them onto the drop zone, and see how much storage you use.
-- **Live two-way sync with Isaac Sim.** My files and `/workspace` are synced in both directions about every 30 seconds. Deleting a file in Isaac Sim now also deletes it from My files.
-- **Each machine reaches only its owner's files.** Code running in Isaac Sim can no longer read other users' files.
-- **Light and dark theme.** The sun and moon buttons at the top right switch the theme.
-- **New invitation email.** It shows the username and a **registration code** that is easy to copy.
-- **`./isaac.sh down` removes everything** the dashboard left in the AWS account.
+- **Pipeline tab: a 3D environment from recordings.** Upload videos, photos or 360° shots of a real room to **My files**, pick the folder, and a GPU machine of its own turns them into a Gaussian splat in about 30–90 minutes. The result lands in **My files** and so in Isaac Sim's `/workspace`.
+- **PLY, USD or both.** The USD file opens directly in Isaac Sim 6.0 and newer (**File → Open**); the PLY is for splat viewers.
+- **Pipeline images built in your own account.** `./isaac.sh up` builds them with AWS CodeBuild the first time, in about 30–60 minutes. A free Docker Hub token is recommended for the build (`DOCKERHUB_USER=<name> ./isaac.sh up`).
+- **`./isaac.sh delete`** removes everything like `down`, and also the pipeline images, which `down` keeps.
+- **Machines stop after 4 hours** by default on new installs (was 8).
 
-**Updating from v1.2:** delete all machines **before** you run `./isaac.sh up`; see [Updating and removing](#updating-and-removing).
+**Updating from v1.3:** no machines need to be recreated; the first build of the pipeline images takes about 30–60 minutes. See [Updating and removing](#updating-and-removing).
 
 All changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
@@ -91,7 +90,27 @@ aws cognito-idp admin-set-user-password --user-pool-id <POOL_ID> --username <ADM
 
 While your machine runs, **My files** and `/workspace` are synced in both directions about every 30 seconds. Uploads, new folders, moves and deletions in the dashboard appear in Isaac Sim, and what you save, move or delete in `/workspace` appears in the dashboard; the list refreshes itself every 30 seconds while the machine runs, or click **Refresh**. **Deleting a file in Isaac Sim also deletes it from My files.** If a file was changed on both sides within the same 30 seconds, the newer version keeps the name and the other one is kept as `<name>.conflict1`. The hidden file `.isaac-sync` in `/workspace` keeps the sync running; leave it there.
 
-Running machines are stopped automatically after 8 hours, so a forgotten machine doesn't keep costing money.
+Running machines are stopped automatically after 4 hours (or the `MAX_SESSION_HOURS` your administrator set), so a forgotten machine doesn't keep costing money.
+
+### Pipeline: a 3D environment from recordings
+
+The **Pipeline** tab, between **Workspace** and **Admin**, turns videos, photos or 360° shots of a real room into a 3D environment: a Gaussian splat, as `scene.ply` and/or `scene.usd`, which Isaac Sim opens directly. It runs the pipeline in `pipeline/` (preprocess → COLMAP → fVDB Reality Capture) and then, for USD, the converter in `convert/`.
+
+1. Upload the recordings to a folder in **My files**: videos (MP4, MOV, M4V, MKV) or photos (JPG, PNG, HEIC). Subfolders are included.
+2. On the **Pipeline** tab, pick that folder, the type of recordings (detect automatically, normal camera or 360° camera), the quality, the output file and a name. **Standard** trains 60,000 steps; **Quick test** trains 15,000 and is done sooner, with less detail. **Output file**: **PLY and USD** (the default), **USD (for Isaac Sim)** or **PLY (Gaussian splat)**. The PLY is for splat viewers such as SuperSplat; the USD is made from it in about a minute at the end of the job.
+3. Click **Start computation**. The job gets its own GPU machine, separate from your Isaac Sim machine, which is started, runs the job and deletes itself at the end. The list shows the step (1–4), the progress and the time left in the step, updated every 15 seconds. A job takes about 30–90 minutes.
+4. When it has finished, the result is in **My files** under `pipeline/<name>/`, and so in `/workspace/pipeline/<name>/` in Isaac Sim: `scene.usd`, and/or `scene.ply` with the COLMAP point cloud `sparse_points.ply`, depending on the output file you chose. You can also download `scene.ply` and `scene.usd` from the job. If the conversion to USD fails, the job still finishes and saves the PLY files instead, with a warning.
+
+**Opening the result in Isaac Sim.** On your Isaac Sim machine, choose **File → Open** and open `/workspace/pipeline/<name>/scene.usd`, or drag it into an open scene to add it there. The file holds one prim `/World/Scene` of the OpenUSD type `ParticleField3DGaussianSplat`, which Isaac Sim 6.0 and newer renders natively (the default `ISAAC_IMAGE` is 6.2.0; older versions show nothing). Keep in mind:
+- The splat is only visible: it has no collision geometry, so robots fall through it. Add a ground plane (**Create → Physics → Ground Plane**) or your own collision objects.
+- +Z is up, as in Isaac Sim, but the scale is arbitrary: the pipeline doesn't know real distances. Scale the prim (or its parent) so that a known distance in the room has the right length.
+- The origin is at the middle of the reconstructed points, not on the floor.
+
+Each user can run one job at a time. **Cancel** (two clicks) stops the job within about half a minute. **Delete** removes a finished job from the list; its result in My files is kept. If the recordings can't be used, the job says why and what to change, in German, as the pipeline writes it. **Machine log** shows the job machine's output.
+
+Tips for good recordings, from the pipeline's description: move slowly and steadily so consecutive images overlap by about two thirds, go once all the way around the area while looking towards its centre, keep the light even, and avoid moving people. Carry a 360° camera on a pole above head height.
+
+A job machine costs about as much per hour as an Isaac Sim machine, so roughly 1–3 USD per job. It runs on the GPU quota you also use for Isaac Sim machines.
 
 Administrators see an extra **Admin** tab (**Verwaltung** in German), where they can invite users by email, make other users admins, disable accounts, and stop or delete any machine.
 
@@ -126,6 +145,8 @@ When you update from v1.2, all machines have to be recreated once, because new m
 
 If you update first, machines from v1.2 or older lose access to the storage at once: a running one can no longer copy its changes (changes made since its last copy, at most about 2 minutes earlier, are lost when it is deleted), and a stopped one can't be started; the dashboard then asks to delete it.
 
+When you update from v1.3, machines are kept and don't have to be recreated. `./isaac.sh up` starts the first build of the pipeline images (about 30–60 minutes, see [Pipeline settings](#pipeline-settings)); until it has finished, the **Pipeline** tab says the pipeline is being set up. Give a Docker Hub token for the build with `DOCKERHUB_USER=<name> ./isaac.sh up`. The automatic stop keeps your current `MAX_SESSION_HOURS`; only new installs use the new default of 4 hours. Reload the dashboard once (Ctrl+Shift+R).
+
 All changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 Show the installation status and all machines:
@@ -134,13 +155,19 @@ Show the installation status and all machines:
 ./isaac.sh status
 ```
 
-Remove **everything**, including all users, all machines and all stored files. You are asked to type `yes`:
+Remove **everything**, including all users, all machines and all stored files, but keep the pipeline images (see below). You are asked to type `yes`:
 
 ```bash
 ./isaac.sh down
 ```
 
-`down` leaves nothing of the dashboard in the region. Besides the stack itself (users, website, API, network, both S3 buckets with all files) and all machines with their disks and security groups, it also deletes:
+`down` leaves nothing of the dashboard in the region except the four pipeline images in Amazon ECR (repositories `<stack name>-umgebung-preprocess`, `-colmap`, `-fvdb` and `-convert`, about 2 USD per month). They are kept on purpose: building them takes 30–60 minutes, so the next `./isaac.sh up` with the same stack name uses them right away, and the Pipeline tab works as soon as the stack is deployed. To remove them as well, use `delete` instead of `down`. It does everything `down` does and then deletes the four repositories with their images:
+
+```bash
+./isaac.sh delete
+```
+
+Besides the stack itself (users, website, API, network, both S3 buckets with all files) and all machines with their disks and security groups, it also deletes:
 
 - the CloudWatch log groups of the dashboard's Lambda functions, which AWS creates outside the stack;
 - SAM's helper stack `aws-sam-cli-managed-default` with its upload bucket, which `./isaac.sh up` created on the first install. It is shared by all SAM projects in the region, so `down` keeps it, with a message, if another SAM project there still uses it.
@@ -171,10 +198,10 @@ Only G-family types (`g4dn`, `g5`, `g6`, `g6e`, `g7e`) are allowed, because stre
 
 ### 2. `MAX_SESSION_HOURS`: automatic stop
 
-A running machine is stopped automatically after this many hours. The default is `8`, and the allowed range is 1–72. A GPU machine costs about 1–3 USD per hour while running, so this limit protects you from forgotten machines.
+A running machine is stopped automatically after this many hours. The default is `4` (8 before v2.0), and the allowed range is 1–72. A GPU machine costs about 1–3 USD per hour while running, so this limit protects you from forgotten machines.
 
 ```bash
-MAX_SESSION_HOURS=4 ./isaac.sh up
+MAX_SESSION_HOURS=8 ./isaac.sh up
 ```
 
 ### 3. `AWS_REGION`: where everything runs
@@ -186,6 +213,28 @@ AWS_REGION=eu-west-1 ADMIN_EMAIL=your@email.com ACCEPT_EULA=Y ./isaac.sh up
 ```
 
 To run a second, independent installation next to the first one, for example for testing, also give it its own `STACK_NAME`, such as `STACK_NAME=isaac-dev`. To use another Isaac Sim version, set `ISAAC_IMAGE`; the default is `nvcr.io/nvidia/isaac-sim:6.2.0`.
+
+### Pipeline settings
+
+The images of the pipeline are built in your AWS account by **AWS CodeBuild** and stored in **Amazon ECR**, in four repositories that `./isaac.sh up` creates outside the stack (`<stack name>-umgebung-preprocess`, `-colmap`, `-fvdb` and `-convert`), so `./isaac.sh down` keeps them (`./isaac.sh delete` removes them). `up` starts the build itself when ECR has no images of the current `pipeline/` and `convert/` folders yet, so after a change of the files that go into the images or the first time; it doesn't wait for it. If the images are already there, for example after `down` and a new `up`, it uses them and the Pipeline tab works right away. The first build takes about 30–60 minutes. Until it has finished, the Pipeline tab says that the pipeline is being set up. You can follow the build in the CodeBuild console (project `<stack name>-pipeline-build`).
+
+- `PIPELINE_INSTANCE_TYPES`: the GPU machine types for jobs, tried in this order in every zone. The default is `g6e.xlarge,g6e.2xlarge,g6.2xlarge,g5.2xlarge,g6.4xlarge,g5.4xlarge`. The pipeline needs an Ampere GPU or newer, so `g4dn` is not allowed.
+- `PIPELINE_MAX_HOURS`: a job machine is deleted after this many hours even if the job hasn't finished, so a job that hangs doesn't keep costing money. The default is `6`, the allowed range 1–48.
+
+```bash
+PIPELINE_INSTANCE_TYPES=g6e.xlarge,g6e.2xlarge PIPELINE_MAX_HOURS=4 ./isaac.sh up
+```
+
+**Docker Hub token (recommended).** The images are built on base images from Docker Hub. Docker Hub allows only about 10 anonymous downloads per hour per IP address, and CodeBuild machines share their addresses with other AWS customers, so a build can fail with `429 Too Many Requests` before it really starts. With a free Docker Hub account the limit counts for your account instead:
+
+1. Sign in at [hub.docker.com](https://hub.docker.com) (a free account is enough), open **Account settings → Personal access tokens**, and create a token with the access **Public Repo Read-only**.
+2. Pass your Docker Hub user name to `up`. It asks for the token without showing it, checks it with Docker Hub, and stores it encrypted in AWS Systems Manager Parameter Store (`/<stack name>/dockerhub/`). Later runs of `up` reuse it.
+
+```bash
+DOCKERHUB_USER=<your Docker Hub name> ./isaac.sh up
+```
+
+The build then logs in to Docker Hub before it downloads anything. Without a token it downloads anonymously, and `up` warns about that. `./isaac.sh down` deletes the stored token too. Because `down` keeps the images, you only need to give it again when a new build is needed, for example after `pipeline/` changed or after `./isaac.sh delete`. To replace the token, run the command above again.
 
 ### Embedding the dashboard in an LMS (OLAT)
 
@@ -208,6 +257,11 @@ FRAME_ANCESTORS="https://olat.vcrp.de https://lms.example.org" ./isaac.sh up
 | Isaac Sim tab opens but stays black | Click **Allow my current IP**, then reload the Isaac Sim tab. |
 | A file deleted or moved in **My files** comes back | The machine was created with v1.2 or older, which copies files back one way. Delete the machine once and start it again; your files are kept. |
 | **This machine was set up by an older version of the dashboard and can't reach your files anymore** | The machine was created with v1.2 or older. Click **Delete machine**, then **Start machine**; your stored files are kept. |
+| The **Pipeline** tab says setting up the pipeline failed, and the build log shows `429 Too Many Requests` | Docker Hub's limit for anonymous downloads was used up. Store a Docker Hub token (see **Pipeline settings**): `DOCKERHUB_USER=<name> ./isaac.sh up`, which starts a new build. If the log says "Docker Hub login failed", the stored token is wrong or was deleted on Docker Hub; give a new one the same way. |
+| The **Pipeline** tab says the pipeline is still being set up | The image build hasn't finished. Wait for it (CodeBuild console, project `<stack name>-pipeline-build`). If it says the setup failed, open the build's log there, fix the cause and run `./isaac.sh up` again, which starts a new build. |
+| A pipeline job fails with **GPU_DRIVER_TOO_OLD** | The Deep Learning AMI on the job machine has an NVIDIA driver older than 575. Deploy again later, when AWS has updated the AMI, or set a newer AMI with the template parameter `AmiId`. |
+| A finished job says **the conversion to USD failed** | The job saved `scene.ply` instead. Open **Machine log** in the job: the lines after `=== convert` show the converter's message. The converter needs the PLY format described in `pipeline/vertrag/VERTRAG.md`; if the message says so, the pipeline's output format has changed. |
+| A pipeline job fails with **MACHINE_GONE** | The job machine ended without a result, for example because `PIPELINE_MAX_HOURS` was reached or an administrator deleted it. Open **Machine log** in the job and start the job again. |
 | Files don't appear in `/workspace` (or in **My files**) after a minute | On the machine, run `sudo journalctl -u isaac-sync --since -10min` to see the sync's messages. |
 
 If the boot log isn't enough, you can open a terminal on the machine from CloudShell. SSH isn't needed. First list the IDs of the running machines, then connect to one:
@@ -223,7 +277,7 @@ sudo docker logs --tail 80 isim-isaac-sim-1
 
 ```
 isaac-sim-dashboard/
-├── isaac.sh            The only command you run: up | down | status
+├── isaac.sh            The only command you run: up | down | delete | status
 ├── API.md              Reference for the HTTP API, for scripts and integrations
 ├── template.yaml       Describes everything AWS creates for the installation (network, login,
 │                       storage, web hosting, API, GPU machine template). Deployed with AWS SAM.
@@ -232,12 +286,19 @@ isaac-sim-dashboard/
 │   ├── ec2ops.py       GPU machine logic: capacity search, fallbacks, firewall per user, status
 │   ├── files.py        Your private file storage: list, upload/download links, folders, move, delete
 │   ├── credentials.py  Gives each GPU machine short-lived storage keys for its owner's files only
+│   ├── pipeline.py     Pipeline tab: starts a GPU machine per job, reports progress and results
 │   ├── admin.py        Admin tab: users and all machines
-│   ├── autostop.py     Runs every 15 minutes, stops machines after MAX_SESSION_HOURS
+│   ├── autostop.py     Runs every 15 minutes, stops machines after MAX_SESSION_HOURS and deletes
+│   │                   pipeline job machines after PIPELINE_MAX_HOURS
 │   ├── common.py       Shared helpers (login check, error responses)
-│   └── userdata.sh     Setup script that runs on each GPU machine: installs Docker and rclone,
-│                       downloads Isaac Sim, builds the web viewer, syncs /workspace with S3
-├── tests/              Checks for maintainers (see "Checking the file access" below)
+│   ├── userdata.sh     Setup script that runs on each GPU machine: installs Docker and rclone,
+│   │                   downloads Isaac Sim, builds the web viewer, syncs /workspace with S3
+│   └── pipeline_userdata.sh  Script of a pipeline job machine: runs one job, saves the result, shuts down
+├── pipeline/           The 3D environment pipeline (Docker images, its own README and
+│                       contract in vertrag/VERTRAG.md); built into ECR by CodeBuild
+├── convert/            Turns the pipeline's scene.ply into scene.usd for Isaac Sim (ply_to_usd.py,
+│                       its Dockerfile and test); built into ECR by CodeBuild with the pipeline
+├── tests/              Offline tests and policy checks for maintainers (see "Checking the file access")
 └── frontend/           The dashboard web page (plain HTML/CSS/JavaScript, no build step)
     ├── index.html
     ├── app.js
@@ -249,15 +310,26 @@ How the parts fit together: the dashboard page is served through CloudFront and 
 
 **Who can reach the files.** Users can run their own Python code in Isaac Sim, so everything the machine may do, its user may do. The machine's own AWS role therefore has no storage rights at all. It may only ask `credentials.py` for keys. That function checks which machine is asking (AWS confirms this from the signed request; the machine can't fake it), reads the machine's owner from its tags, and returns keys that work for 15 minutes and only for that owner's folder `users/<owner>/` and the machine's own status files. Code on one user's machine can't list, read, change or delete another user's files. Nothing is created per user, so there is nothing extra to clean up when a machine or user is deleted.
 
+**The pipeline.** A pipeline job is a folder in the storage bucket, `pipeline/<owner>/<job>/`. `pipeline.py` writes the job's description there and starts a GPU machine with `pipeline_userdata.sh`. That machine pulls the pipeline images from ECR, copies the recordings, runs the three stages and copies its progress, log and result back every 15 seconds; the dashboard reads them from there. A cancel is a marker file in the same folder. If the job asks for USD, the machine then runs the convert image on `scene.ply`. At the end it copies the chosen files (`scene.ply`, `scene.usd`) to the owner's files and shuts down, which deletes it. Its storage keys come from `credentials.py` too, and only work for reading its owner's files, writing to `users/<owner>/pipeline/` and its own job's folder.
+
 **Key dependencies:**
 - **Tools**, preinstalled in CloudShell: AWS CLI v2, AWS SAM CLI.
-- **AWS services:** CloudFormation, Lambda, API Gateway (HTTP API), Cognito, S3, CloudFront, EC2, Systems Manager, EventBridge.
+- **AWS services:** CloudFormation, Lambda, API Gateway (HTTP API), Cognito, S3, CloudFront, EC2, Systems Manager, EventBridge, CodeBuild and ECR (pipeline images).
 - **On the GPU machine:**
   - AWS Deep Learning Base AMI (Ubuntu 22.04, NVIDIA driver)
   - Docker with the NVIDIA Container Toolkit
   - The NVIDIA Isaac Sim container `nvcr.io/nvidia/isaac-sim`
   - [rclone](https://rclone.org) (`rclone bisync`) for the two-way sync of `/workspace` with S3
   - NVIDIA's WebRTC web viewer, built from the [isaac-sim/IsaacSim](https://github.com/isaac-sim/IsaacSim) repository
+
+## Checking the USD converter (maintainers)
+
+`convert/test_ply_to_usd.py` converts a small synthetic splat and checks the USD file. It needs the converter's own packages:
+```bash
+pip install -r convert/requirements.txt pytest && python -m pytest convert
+```
+
+To try the converter on a real result, for example a downloaded `scene.ply`: `python convert/ply_to_usd.py scene.ply scene.usd`.
 
 ## Checking the file access (maintainers)
 
@@ -281,9 +353,9 @@ Users install from the ZIP attached to a GitHub release, so every new version ne
    ```bash
    git add -A && git commit -m "Describe the change" && git push
    ```
-2. Pick the new version number and update the title of this README if it changed. Then tag the release, build the ZIP from the tag, and publish it. Replace `v1.3` with the new version:
+2. Pick the new version number and update the title of this README if it changed. Then tag the release, build the ZIP from the tag, and publish it. Replace `v2.0` with the new version:
    ```bash
-   VERSION=v1.3
+   VERSION=v2.0
    git tag -a "$VERSION" -m "Isaac Sim Dashboard $VERSION" && git push origin "$VERSION"
    git archive --format=zip --prefix=isaac-sim-dashboard/ -o isaac-sim-dashboard.zip "$VERSION"
    awk -v v="$VERSION" '/^## /{p=($2==v); next} p' CHANGELOG.md > release-notes.md

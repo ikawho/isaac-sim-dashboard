@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:umgebung:schema:progress-event:v1",
+  "title": "Umgebung-Pipeline - Fortschrittsereignis (eine Zeile in progress.jsonl bzw. stdout)",
+  "type": "object",
+  "required": ["ts", "stage", "event"],
+  "properties": {
+    "ts": { "type": "string", "description": "UTC, ISO 8601" },
+    "job_id": { "type": ["string", "null"] },
+    "stage": { "enum": ["preprocess", "colmap", "fvdb"] },
+    "event": {
+      "enum": [
+        "stage_started",
+        "step_started",
+        "progress",
+        "step_finished",
+        "warning",
+        "stage_finished",
+        "succeeded",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "step": { "type": "integer", "minimum": 1, "maximum": 4 },
+    "step_key": { "enum": ["preprocess", "colmap", "training", "export"] },
+    "step_name": { "type": "string" },
+    "step_progress": { "type": "number", "minimum": 0, "maximum": 1 },
+    "progress": { "type": "number", "minimum": 0, "maximum": 1, "description": "Gesamtfortschritt über alle vier Schritte" },
+    "eta_seconds": { "type": "integer", "minimum": 0, "description": "Geschätzte Restzeit des aktuellen Schritts" },
+    "message": { "type": "string" },
+    "code": { "type": "string" },
+    "category": { "enum": ["input", "technical", "cancelled"] },
+    "hint": { "type": ["string", "null"] },
+    "status": { "type": "string" },
+    "artifacts": { "type": "array", "items": { "type": "string" }, "description": "Nur bei event=succeeded" }
+  }
+}

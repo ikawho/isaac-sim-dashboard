@@ -1,0 +1,23 @@
+{
+  "contract": "umgebung.input/v1",
+  "project_id": "beispielprojekt",
+  "job_id": "job-2026-12-07-001",
+  "capture_type": "video",
+  "created_at": "2026-12-07T09:12:00Z",
+  "site": "Halle A",
+  "note": "Zwei Rundgänge durch den Raum",
+  "media": [
+    {
+      "path": "media/rundgang_1.mp4",
+      "kind": "video",
+      "projection": "perspective",
+      "label": "Rundgang 1"
+    },
+    {
+      "path": "media/rundgang_2.mov",
+      "kind": "video",
+      "projection": "perspective",
+      "label": "Rundgang 2"
+    }
+  ]
+}

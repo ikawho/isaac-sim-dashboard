@@ -1,0 +1,4 @@
+# Lokale Entwicklung und Tests (ohne GPU): pip install -r requirements/dev.txt
+-r preprocess.txt
+pycolmap==4.2.0
+pytest

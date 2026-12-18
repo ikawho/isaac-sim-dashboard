@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:umgebung:schema:manifest:v1",
+  "title": "Umgebung-Pipeline - Eingangsmanifest (umgebung.input/v1)",
+  "description": "Liegt als input/manifest.json im Job-Ordner. Pfade sind relativ zu input/.",
+  "type": "object",
+  "required": ["contract", "project_id", "job_id", "media"],
+  "additionalProperties": false,
+  "properties": {
+    "contract": { "const": "umgebung.input/v1" },
+    "project_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "job_id": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$" },
+    "capture_type": {
+      "description": "Aufnahmeart laut Aufrufer. Nur zur Information, die Verarbeitung richtet sich nach media[].",
+      "enum": ["video", "photos", "360"]
+    },
+    "created_at": { "type": "string", "format": "date-time" },
+    "site": { "type": "string", "maxLength": 256, "description": "Standort (freiwillig)" },
+    "note": { "type": "string", "maxLength": 4000, "description": "Notiz (freiwillig)" },
+    "media": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2000,
+      "items": { "$ref": "#/$defs/media" }
+    },
+    "options": { "$ref": "#/$defs/options" }
+  },
+  "$defs": {
+    "media": {
+      "type": "object",
+      "required": ["path", "kind", "projection"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "^media/[^\\\\]+$",
+          "description": "Relativ zu input/, beginnt mit media/. '..' ist nicht erlaubt."
+        },
+        "kind": { "enum": ["video", "image"] },
+        "projection": {
+          "enum": ["perspective", "equirectangular"],
+          "description": "perspective = normales Video/Foto, equirectangular = 360° (2:1)"
+        },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$", "description": "Optional, wird geprüft" },
+        "label": { "type": "string", "maxLength": 256 }
+      }
+    },
+    "faces": {
+      "description": "Würfelseiten: front=vorne, right=rechts, back=hinten, left=links, up=oben, down=unten",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 6,
+      "uniqueItems": true,
+      "items": { "enum": ["front", "right", "back", "left", "up", "down"] }
+    },
+    "options": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optionale Überschreibungen der Standardwerte (umgebung/defaults.json).",
+      "properties": {
+        "preprocess": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "max_image_size": { "type": "integer", "minimum": 640, "maximum": 8192 },
+            "jpeg_quality": { "type": "integer", "minimum": 70, "maximum": 100 },
+            "min_images": { "type": "integer", "minimum": 3, "maximum": 10000 },
+            "min_long_side": { "type": "integer", "minimum": 320, "maximum": 8192 },
+            "min_video_seconds": { "type": "number", "minimum": 0, "maximum": 600 },
+            "tonemap_hdr": { "type": "boolean" },
+            "video": { "$ref": "#/$defs/video_options" },
+            "video_360": { "$ref": "#/$defs/video_options" },
+            "blur": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "relative_threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+                "neighborhood": { "type": "integer", "minimum": 1, "maximum": 50 },
+                "absolute_min": { "type": "number", "minimum": 0 },
+                "measure_long_side": { "type": "integer", "minimum": 256, "maximum": 4096 },
+                "min_group_size": { "type": "integer", "minimum": 1 }
+              }
+            },
+            "panorama": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "min_width": { "type": "integer", "minimum": 512, "maximum": 16384 },
+                "max_width": { "type": "integer", "minimum": 1024, "maximum": 16384 },
+                "image_faces": { "$ref": "#/$defs/faces", "description": "Würfelseiten für 360°-Fotos (Standard: alle sechs)" },
+                "video_faces": {
+                  "description": "Würfelseiten für 360°-Videos. Vertrag: ohne Boden, 'down' ist nicht erlaubt (Standard: die übrigen fünf)",
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 5,
+                  "uniqueItems": true,
+                  "items": { "enum": ["front", "right", "back", "left", "up"] }
+                },
+                "fov_deg": {
+                  "type": "number",
+                  "minimum": 90,
+                  "maximum": 120,
+                  "description": "Bildwinkel je Seite. 90 = Würfel ohne Überlappung; größer = Überlappung, dann mit Masken"
+                },
+                "max_view_size": { "type": "integer", "minimum": 256, "maximum": 4096 }
+              }
+            }
+          }
+        },
+        "colmap": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "use_gpu": { "enum": ["auto", true, false] },
+            "camera_model": { "enum": ["SIMPLE_RADIAL", "RADIAL", "OPENCV", "PINHOLE", "SIMPLE_PINHOLE"] },
+            "max_num_features": { "type": "integer", "minimum": 1024, "maximum": 32768 },
+            "matcher": { "enum": ["auto", "exhaustive", "sequential"] },
+            "exhaustive_max_images": { "type": "integer", "minimum": 0 },
+            "sequential_overlap": { "type": "integer", "minimum": 2, "maximum": 30 },
+            "loop_detection": { "type": "boolean" },
+            "mapper": { "enum": ["auto", "incremental", "global"] },
+            "global_mapper_min_images": { "type": "integer", "minimum": 0 },
+            "min_registered_images": { "type": "integer", "minimum": 3 },
+            "min_registered_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+            "warn_registered_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+            "align_up": { "type": "boolean" }
+          }
+        },
+        "training": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "device": { "type": "string", "pattern": "^cuda(:[0-9]+)?$" },
+            "train_max_long_side": { "type": "integer", "minimum": 256, "maximum": 8192 },
+            "max_epochs": { "type": "integer", "minimum": 1, "maximum": 2000 },
+            "min_epochs": { "type": "integer", "minimum": 1, "maximum": 2000 },
+            "step_budget": { "type": "integer", "minimum": 0, "description": "0 = ohne Begrenzung" },
+            "sh_degree": { "type": "integer", "minimum": 0, "maximum": 3 },
+            "optimizer": { "enum": ["classic", "mcmc"] },
+            "max_gaussians": { "type": "integer", "minimum": -1, "description": "-1 = ohne Begrenzung" },
+            "normalization_type": { "enum": ["none", "pca", "similarity"] },
+            "min_points_per_image": { "type": "integer", "minimum": 0 },
+            "save_checkpoint": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "video_options": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "select_fps": { "type": "number", "exclusiveMinimum": 0, "maximum": 30 },
+        "candidates_per_window": { "type": "integer", "minimum": 1, "maximum": 30 },
+        "max_frames": { "type": "integer", "minimum": 1, "maximum": 5000 }
+      }
+    }
+  }
+}

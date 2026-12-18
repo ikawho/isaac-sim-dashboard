@@ -86,6 +86,7 @@
       <strong class="brand">Isaac Sim Workspace</strong>
       <nav class="tabs" role="tablist">
         <button role="tab" class="tab" data-view="workspace" aria-selected="true" data-i18n="nav.workspace"></button>
+        <button role="tab" class="tab" data-view="pipeline" data-i18n="nav.pipeline"></button>
         <button role="tab" class="tab" data-view="admin" id="tab-admin" hidden data-i18n="nav.admin"></button>
       </nav>
       <div class="who">
@@ -215,6 +216,64 @@
         </table>
         </div>
         <p id="files-empty" class="empty" hidden></p>
+      </article>
+    </section>
+
+    <!-- Pipeline: 3D environment from recordings (src/pipeline.py) -->
+    <section id="view-pipeline" class="view pipeline" hidden>
+      <article class="pl-new">
+        <h2 data-i18n="pl.newTitle"></h2>
+        <p class="muted" data-i18n-html="pl.intro"></p>
+        <p id="pl-setup" class="pl-setup" hidden></p>
+        <form id="pl-form" class="pl-form">
+          <label for="pl-folder" data-i18n="pl.folder"></label>
+          <select id="pl-folder" required></select>
+          <p id="pl-folder-info" class="muted pl-hint"></p>
+
+          <label for="pl-projection" data-i18n="pl.projection"></label>
+          <select id="pl-projection">
+            <option value="auto" data-i18n="pl.projAuto"></option>
+            <option value="perspective" data-i18n="pl.projPerspective"></option>
+            <option value="equirectangular" data-i18n="pl.projEqui"></option>
+          </select>
+
+          <label for="pl-quality" data-i18n="pl.quality"></label>
+          <select id="pl-quality">
+            <option value="standard" data-i18n="pl.qualStandard"></option>
+            <option value="quick" data-i18n="pl.qualQuick"></option>
+          </select>
+
+          <label for="pl-output" data-i18n="pl.output"></label>
+          <select id="pl-output">
+            <option value="both" data-i18n="pl.outBoth"></option>
+            <option value="usd" data-i18n="pl.outUsd"></option>
+            <option value="ply" data-i18n="pl.outPly"></option>
+          </select>
+          <p class="muted pl-hint" data-i18n="pl.outHint"></p>
+
+          <label for="pl-name" data-i18n="pl.name"></label>
+          <input id="pl-name" type="text" required maxlength="64" autocomplete="off">
+          <p id="pl-result-hint" class="muted pl-hint"></p>
+
+          <div class="actions">
+            <button id="pl-start" type="submit" class="btn primary" data-i18n="pl.start"></button>
+          </div>
+        </form>
+        <details class="help">
+          <summary data-i18n="pl.tipsTitle"></summary>
+          <p data-i18n-html="pl.tip1"></p>
+          <p data-i18n-html="pl.tip2"></p>
+          <p data-i18n-html="pl.tip3"></p>
+        </details>
+      </article>
+
+      <article class="pl-jobs">
+        <div class="files-head">
+          <h2 data-i18n="pl.jobsTitle"></h2>
+          <button id="pl-refresh" type="button" class="btn small ghost" data-i18n="files.refresh"></button>
+        </div>
+        <ul id="pl-list" class="pl-list"></ul>
+        <p id="pl-empty" class="empty" hidden data-i18n="pl.noJobs"></p>
       </article>
     </section>
 

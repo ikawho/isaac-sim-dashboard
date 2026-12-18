@@ -1,0 +1,122 @@
+{
+  "contract": "umgebung.output/v1",
+  "project_id": "beispielprojekt",
+  "job_id": "job-2026-12-07-001",
+  "status": "succeeded",
+  "started_at": "2026-12-07T09:12:40Z",
+  "finished_at": "2026-12-07T09:58:03Z",
+  "error": null,
+  "warnings": [
+    {
+      "code": "LOW_REGISTRATION",
+      "stage": "colmap",
+      "message": "Nur 78% der Bilder wurden verortet. Lücken in der Umgebung sind möglich."
+    }
+  ],
+  "artifacts": {
+    "scene_ply": {
+      "path": "scene.ply",
+      "bytes": 431249644,
+      "sha256": "9f1c2e0b5d7a4c3e8b6f0a1d2c3b4a5968778695a4b3c2d1e0f1a2b3c4d5e6f7",
+      "format": "3dgs-ply",
+      "gaussians": 1827329,
+      "sh_degree": 3
+    },
+    "sparse_points_ply": {
+      "path": "sparse_points.ply",
+      "bytes": 2871402,
+      "format": "ply-points"
+    },
+    "cameras_json": {
+      "path": "cameras.json",
+      "bytes": 412877
+    },
+    "dataset": {
+      "path": "dataset/",
+      "format": "colmap",
+      "images": 486
+    },
+    "checkpoint": {
+      "path": "checkpoint.pt",
+      "bytes": 1302118400
+    }
+  },
+  "coordinate_system": {
+    "handedness": "right",
+    "up_axis": "+z",
+    "up_source": "camera_orientation",
+    "origin": "median_sparse_points",
+    "units": "arbitrary",
+    "metric_scale": false,
+    "transform_from_colmap": [
+      [
+        0.9997449837,
+        -0.0178509713,
+        0.0138315013,
+        -0.1142508425
+      ],
+      [
+        -0.0178509713,
+        -0.2495560202,
+        0.9681958147,
+        0.0937270355
+      ],
+      [
+        -0.0138315013,
+        -0.9681958147,
+        -0.2498110365,
+        1.3951422364
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ]
+  },
+  "metrics": {
+    "media_files": 2,
+    "videos": 2,
+    "videos_360": 0,
+    "photos": 0,
+    "photos_360": 0,
+    "frames_selected": 640,
+    "frames_rejected_blur": 18,
+    "capture_positions": 622,
+    "images_for_sfm": 622,
+    "sfm_images": 622,
+    "registered_images": 486,
+    "registered_ratio": 0.7814,
+    "sparse_points": 241337,
+    "mean_reprojection_error_px": 0.7412,
+    "mean_track_length": 6.91,
+    "sfm_models": 1,
+    "matcher": "sequential",
+    "mapper": "incremental",
+    "colmap_gpu": true,
+    "train_images": 486,
+    "train_long_side_px": 1600,
+    "training_steps": 60000,
+    "training_seconds": 1874.2,
+    "gaussians": 1827329,
+    "scene_ply_bytes": 431249644
+  },
+  "versions": {
+    "pipeline": "1.1.0",
+    "opencv": "5.1.0",
+    "colmap": "4.2.0.dev0",
+    "colmap_commit": "fff58c7",
+    "pycolmap": "4.2.0",
+    "torch": "2.10.0+cu128",
+    "cuda": "12.8",
+    "fvdb_core": "0.4.2+pt210.cu128",
+    "fvdb_reality_capture": "0.4.0"
+  },
+  "reports": {
+    "preprocess": "reports/preprocess.json",
+    "colmap": "reports/colmap.json",
+    "fvdb": "reports/fvdb.json"
+  },
+  "duration_seconds": 2723.4
+}

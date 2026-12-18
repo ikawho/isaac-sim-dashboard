@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:umgebung:schema:result:v1",
+  "title": "Umgebung-Pipeline - Ergebnis (umgebung.output/v1)",
+  "description": "Liegt als output/result.json im Job-Ordner. Wird bei Erfolg, Fehler und Abbruch geschrieben.",
+  "type": "object",
+  "required": ["contract", "status", "finished_at", "error", "warnings", "artifacts", "metrics", "versions"],
+  "properties": {
+    "contract": { "const": "umgebung.output/v1" },
+    "project_id": { "type": ["string", "null"] },
+    "job_id": { "type": ["string", "null"] },
+    "status": { "enum": ["succeeded", "failed", "cancelled"] },
+    "started_at": { "type": ["string", "null"] },
+    "finished_at": { "type": "string" },
+    "duration_seconds": { "type": "number", "minimum": 0, "description": "Summe der Laufzeiten aller Stufen" },
+    "error": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["category", "code", "stage", "message"],
+          "properties": {
+            "category": { "enum": ["input", "technical", "cancelled"] },
+            "code": { "type": "string" },
+            "stage": { "enum": ["preprocess", "colmap", "fvdb"] },
+            "message": { "type": "string" },
+            "hint": { "type": ["string", "null"] },
+            "details": { "type": "object" }
+          }
+        }
+      ]
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "stage", "message"],
+        "properties": {
+          "code": { "type": "string" },
+          "stage": { "type": "string" },
+          "message": { "type": "string" },
+          "details": { "type": "object" }
+        }
+      }
+    },
+    "artifacts": {
+      "type": "object",
+      "description": "Nur bei status=succeeded gefüllt. Pfade relativ zu output/.",
+      "properties": {
+        "scene_ply": { "$ref": "#/$defs/file" },
+        "sparse_points_ply": { "$ref": "#/$defs/file" },
+        "cameras_json": { "$ref": "#/$defs/file" },
+        "checkpoint": { "$ref": "#/$defs/file" },
+        "dataset": {
+          "type": "object",
+          "required": ["path", "format"],
+          "properties": {
+            "path": { "const": "dataset/" },
+            "format": { "const": "colmap" },
+            "images": { "type": ["integer", "null"] }
+          }
+        }
+      }
+    },
+    "coordinate_system": {
+      "type": ["object", "null"],
+      "properties": {
+        "handedness": { "const": "right" },
+        "up_axis": { "enum": ["+z", "unknown"] },
+        "up_source": { "type": "string" },
+        "origin": { "type": "string" },
+        "units": { "const": "arbitrary" },
+        "metric_scale": { "const": false },
+        "transform_from_colmap": { "$ref": "#/$defs/matrix4" },
+        "ply_from_dataset": {
+          "$ref": "#/$defs/matrix4",
+          "description": "Nur vorhanden, wenn options.training.normalization_type != none"
+        }
+      }
+    },
+    "metrics": { "type": "object" },
+    "versions": { "type": "object" },
+    "reports": { "type": "object" }
+  },
+  "$defs": {
+    "matrix4": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": { "type": "array", "minItems": 4, "maxItems": 4, "items": { "type": "number" } }
+    },
+    "file": {
+      "type": "object",
+      "required": ["path", "bytes"],
+      "properties": {
+        "path": { "type": "string" },
+        "bytes": { "type": "integer", "minimum": 0 },
+        "sha256": { "type": "string" },
+        "format": { "type": "string" }
+      }
+    }
+  }
+}

@@ -140,6 +140,31 @@ def test_machines_without_valid_owner_get_nothing(aws, tags):
     assert aws.calls == []
 
 
+def test_pipeline_machine_gets_only_its_job_and_owner(aws):
+    job = "20261209-091200-ab12"
+    iid = aws.machine({"Project": PROJECT, "Owner": ALICE, "Role": "pipeline", "PipelineJob": job})
+    assert aws.mod.handler(event(caller(iid)), CONTEXT)["statusCode"] == 200
+    policy = json.loads(aws.calls[0]["Policy"])
+    text = json.dumps(policy)
+    assert BOB not in text and '"*"' not in text and "_status" not in text
+    by_sid = {s["Sid"]: s for s in policy["Statement"]}
+    bucket = f"arn:aws:s3:::{BUCKET}"
+    assert by_sid["ReadOwnFiles"] == {"Sid": "ReadOwnFiles", "Effect": "Allow", "Action": "s3:GetObject",
+                                      "Resource": f"{bucket}/users/{ALICE}/*"}
+    assert by_sid["WriteResult"]["Resource"] == f"{bucket}/users/{ALICE}/pipeline/*"
+    assert "s3:DeleteObject" not in by_sid["WriteResult"]["Action"]   # can't delete the user's files
+    assert by_sid["JobFolder"]["Resource"] == f"{bucket}/pipeline/{ALICE}/{job}/*"
+    assert by_sid["ListOwnFiles"]["Condition"] == {"StringLike": {"s3:prefix": [f"users/{ALICE}/*", f"pipeline/{ALICE}/{job}/*"]}}
+    assert len(json.dumps(policy, separators=(",", ":"))) < 2048
+
+
+@pytest.mark.parametrize("job", ["", "*", "a/b", "../x", "x" * 65])
+def test_pipeline_machine_with_bad_job_tag_gets_nothing(aws, job):
+    iid = aws.machine({"Project": PROJECT, "Owner": ALICE, "Role": "pipeline", "PipelineJob": job})
+    assert aws.mod.handler(event(caller(iid)), CONTEXT)["statusCode"] == 403
+    assert aws.calls == []
+
+
 def test_event_without_identity_is_denied(aws):
     assert aws.mod.handler({}, CONTEXT)["statusCode"] == 403
     assert aws.mod.handler({"requestContext": {}}, CONTEXT)["statusCode"] == 403

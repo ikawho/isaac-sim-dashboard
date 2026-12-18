@@ -8,6 +8,9 @@ keys (via /opt/isaac/creds.py, see userdata.sh). The function
   2. reads the instance's Owner tag (set by the dashboard at launch; the machine cannot change tags),
   3. returns 15-minute keys of MachineFilesRole, limited by a session policy to
      users/<owner>/ and the machine's own status files _status/<instance-id>.json/.log.
+     A pipeline job machine (tag Role=pipeline, see pipeline.py) gets other keys instead: it may read
+     its owner's files, write the result to users/<owner>/pipeline/ and use its job's folder
+     pipeline/<owner>/<job>/.
 
 Nothing is created per user or per machine, so there is nothing to clean up.
 """
@@ -34,6 +37,8 @@ sts = boto3.client("sts")
 
 CALLER = re.compile(r"arn:(aws[a-z-]*):sts::(\d{12}):assumed-role/([\w+=,.@-]+)/(i-[0-9a-f]{8,32})")
 SUB = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+JOB = re.compile(r"[A-Za-z0-9._-]{1,64}")
+ROLE_TAG, PIPELINE, JOB_TAG = "Role", "pipeline", "PipelineJob"   # same as ec2ops / pipeline.py
 
 
 class Denied(Exception):
@@ -71,6 +76,25 @@ def session_policy(partition, owner, instance_id):
     }
 
 
+def pipeline_policy(partition, owner, job):
+    """Keys of a pipeline job machine: read the recordings, write the result, use the job's folder."""
+    bucket = f"arn:{partition}:s3:::{BUCKET}"
+    home, job_dir = f"users/{owner}/", f"pipeline/{owner}/{job}/"
+    rw = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"]
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {"Sid": "ReadOwnFiles", "Effect": "Allow", "Action": "s3:GetObject", "Resource": f"{bucket}/{home}*"},
+            {"Sid": "WriteResult", "Effect": "Allow",
+             "Action": ["s3:PutObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"],
+             "Resource": f"{bucket}/{home}pipeline/*"},
+            {"Sid": "JobFolder", "Effect": "Allow", "Action": rw, "Resource": f"{bucket}/{job_dir}*"},
+            {"Sid": "ListOwnFiles", "Effect": "Allow", "Action": "s3:ListBucket", "Resource": bucket,
+             "Condition": {"StringLike": {"s3:prefix": [f"{home}*", f"{job_dir}*"]}}},
+        ],
+    }
+
+
 def _caller(event, account):
     iam = ((event.get("requestContext") or {}).get("authorizer") or {}).get("iam") or {}
     m = CALLER.fullmatch(iam.get("userArn") or "")
@@ -98,7 +122,12 @@ def _owner(iid):
     owner = tags.get("Owner", "")
     if not SUB.fullmatch(owner):
         raise Denied(f"instance {iid} has no valid Owner tag")
-    return owner
+    job = None
+    if tags.get(ROLE_TAG) == PIPELINE:
+        job = tags.get(JOB_TAG, "")
+        if not JOB.fullmatch(job):
+            raise Denied(f"pipeline instance {iid} has no valid {JOB_TAG} tag")
+    return owner, job
 
 
 def _answer(status, data):
@@ -110,13 +139,14 @@ def handler(event, context):
     account = context.invoked_function_arn.split(":")[4]
     try:
         partition, iid = _caller(event, account)
-        owner = _owner(iid)
+        owner, job = _owner(iid)
     except Denied as e:
         log.warning("Denied: %s", e)
         return _answer(403, {"message": "Forbidden"})
     creds = sts.assume_role(
         RoleArn=FILES_ROLE_ARN, RoleSessionName=iid, DurationSeconds=DURATION,
-        Policy=json.dumps(session_policy(partition, owner, iid), separators=(",", ":")),
+        Policy=json.dumps(pipeline_policy(partition, owner, job) if job else session_policy(partition, owner, iid),
+                          separators=(",", ":")),
     )["Credentials"]
     log.info("Keys for %s (owner %s) until %s", iid, owner, creds["Expiration"].isoformat())
     # format of the AWS CLI / SDK "credential_process"

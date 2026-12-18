@@ -1,4 +1,6 @@
-"""EC2 operations: one Isaac Sim instance + its own security group per user."""
+"""EC2 operations: one Isaac Sim instance + its own security group per user.
+Pipeline machines (pipeline.py) are launched with the same capacity search but carry the tag
+Role=pipeline; the Isaac Sim functions here ignore them."""
 import gzip
 import json
 import os
@@ -37,6 +39,8 @@ QUOTA = {"VcpuLimitExceeded", "InstanceLimitExceeded"}
 # Machines set up since the credential broker carry this tag. Older ones still expect S3 rights in
 # their own role, which it no longer has: they could neither sync files nor report their status.
 FILES_ACCESS_TAG, FILES_ACCESS = "FilesAccess", "broker"
+# Machines of the 3D environment pipeline (pipeline.py): one short-lived machine per job.
+ROLE_TAG, PIPELINE = "Role", "pipeline"
 OUTDATED_MSG = ("This machine was set up by an older version of the dashboard and can't reach your files "
                 "anymore. Please delete it (your stored files are kept) and start a new one.")
 QUOTA_MSG = ("The vCPU quota for G instances is exhausted. "
@@ -47,7 +51,12 @@ def _tags(obj):
     return {t["Key"]: t["Value"] for t in obj.get("Tags", [])}
 
 
-def list_instances(owner=None):
+def is_pipeline(inst):
+    return _tags(inst).get(ROLE_TAG) == PIPELINE
+
+
+def list_instances(owner=None, kind="isaac"):
+    """kind: "isaac" (the users' Isaac Sim machines), "pipeline" (pipeline job machines) or "all"."""
     filters = [
         {"Name": "tag:Project", "Values": [PROJECT]},
         {"Name": "instance-state-name", "Values": ACTIVE_STATES},
@@ -57,7 +66,8 @@ def list_instances(owner=None):
     out = []
     for page in ec2.get_paginator("describe_instances").paginate(Filters=filters):
         for res in page["Reservations"]:
-            out.extend(res["Instances"])
+            out.extend(i for i in res["Instances"]
+                       if kind == "all" or is_pipeline(i) == (kind == PIPELINE))
     return out
 
 
@@ -186,18 +196,25 @@ class _NoSearch(Search):
         pass
 
 
-def launch(owner, email, search=None):
+def launch(owner, email, search=None, *, types=None, user_data=None, sg_id=None, name=None,
+           extra_tags=None, terminate_on_shutdown=False):
+    """Launches a machine, trying every instance type in every zone. Without the keyword arguments
+    it is the user's Isaac Sim machine; pipeline.py passes its own types, script, group and tags."""
     search = search or _NoSearch()
-    sg_id = ensure_sg(owner)
+    sg_id = sg_id or ensure_sg(owner)
     tags = [
-        {"Key": "Name", "Value": f"isaac-sim-{email or owner[:8]}"},
+        {"Key": "Name", "Value": name or f"isaac-sim-{email or owner[:8]}"},
         {"Key": "Project", "Value": PROJECT},
         {"Key": "Owner", "Value": owner},
         {"Key": "OwnerEmail", "Value": email or ""},
         {"Key": FILES_ACCESS_TAG, "Value": FILES_ACCESS},
+        *(extra_tags or []),
     ]
+    extra = {"InstanceInitiatedShutdownBehavior": "terminate"} if terminate_on_shutdown else {}
+    user_data = user_data if user_data is not None else _user_data(owner)
+    types = types or INSTANCE_TYPES
     errors = []
-    for itype in INSTANCE_TYPES:
+    for itype in types:
         for i, subnet in enumerate(SUBNETS):
             zone = ZONES.get(subnet, subnet)
             search.mark(itype, zone, "trying")
@@ -208,11 +225,12 @@ def launch(owner, email, search=None):
                     MinCount=1, MaxCount=1,
                     SubnetId=subnet,
                     SecurityGroupIds=[sg_id],
-                    UserData=_user_data(owner),
+                    UserData=user_data,
                     TagSpecifications=[
                         {"ResourceType": "instance", "Tags": tags},
                         {"ResourceType": "volume", "Tags": tags},
                     ],
+                    **extra,
                 )
                 log.info("Instance launched: %s in %s", itype, zone)
                 search.mark(itype, zone, "launched", save=False)
@@ -229,13 +247,13 @@ def launch(owner, email, search=None):
                     break
                 if code not in RETRYABLE:
                     raise
-    _raise_no_capacity(errors)
+    _raise_no_capacity(errors, types)
 
 
-def _raise_no_capacity(errors):
+def _raise_no_capacity(errors, types=None):
     if errors and all(c in QUOTA for c in errors):
         raise ApiError(409, QUOTA_MSG)
-    raise ApiError(503, f"No GPU capacity available right now (tried: {', '.join(INSTANCE_TYPES)}). "
+    raise ApiError(503, f"No GPU capacity available right now (tried: {', '.join(types or INSTANCE_TYPES)}). "
                         "Please try again in a few minutes.")
 
 
@@ -362,7 +380,7 @@ def _delete_status(*keys):
 def _reset_search(inst):
     """Stopping or deleting a machine resets the capacity search shown in the dashboard."""
     owner = _tags(inst).get("Owner")
-    if owner:
+    if owner and not is_pipeline(inst):
         _delete_status(_launch_key(owner))
 
 
@@ -435,10 +453,13 @@ def describe(inst):
         "owner": t.get("Owner"),
         "ownerEmail": t.get("OwnerEmail"),
         "runningHours": None,
+        "role": PIPELINE if is_pipeline(inst) else "isaac",
     }
     if state == "running":
         out["runningHours"] = round(
             (datetime.now(timezone.utc) - inst["LaunchTime"]).total_seconds() / 3600, 2)
+        if out["role"] == PIPELINE:
+            return out
         out.update(_boot_status(inst))
         if out.get("phase") == "ready" and out["publicIp"]:
             out["viewerUrl"] = f"http://{out['publicIp']}:8210"
@@ -455,7 +476,7 @@ def status(owner):
     if req and req.get("phase") == "requesting" and state in ("none", "stopped"):
         return {"state": "requesting", "detail": req.get("detail"), "search": search,
                 "instanceType": inst["InstanceType"] if inst else None,
-                "maxSessionHours": float(os.environ.get("MAX_SESSION_HOURS", "8"))}
+                "maxSessionHours": float(os.environ.get("MAX_SESSION_HOURS", "4"))}
     last_error = req.get("detail") if req and req.get("phase") == "error" and state in ("none", "stopped") else None
     if not inst:
         return {"state": "none", "lastError": last_error, "search": search}
@@ -466,5 +487,5 @@ def status(owner):
     out["search"] = search
     out["allowedIps"] = allowed_ips(inst["SecurityGroups"][0]["GroupId"])
     out["signalPort"], out["streamPort"] = 49100, 47998
-    out["maxSessionHours"] = float(os.environ.get("MAX_SESSION_HOURS", "8"))
+    out["maxSessionHours"] = float(os.environ.get("MAX_SESSION_HOURS", "4"))
     return out

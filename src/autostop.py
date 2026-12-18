@@ -1,4 +1,5 @@
-"""Scheduled (every 15 min): stops instances that have run too long and cleans up orphaned security groups."""
+"""Scheduled (every 15 min): stops instances that have run too long, terminates pipeline job machines
+that have run too long (a job that hangs), and cleans up orphaned security groups."""
 import os
 from datetime import datetime, timezone
 
@@ -7,18 +8,24 @@ from botocore.exceptions import ClientError
 import ec2ops
 from common import log
 
-MAX_HOURS = float(os.environ.get("MAX_SESSION_HOURS", "8"))
+MAX_HOURS = float(os.environ.get("MAX_SESSION_HOURS", "4"))
+PIPELINE_MAX_HOURS = float(os.environ.get("PIPELINE_MAX_HOURS", "6"))
 
 
 def handler(event, context):
     now = datetime.now(timezone.utc)
-    stopped = []
+    stopped, terminated = [], []
     owners_active = set()
-    for inst in ec2ops.list_instances():
-        owners_active.add(ec2ops._tags(inst).get("Owner"))
+    for inst in ec2ops.list_instances(kind="all"):
+        pipeline = ec2ops.is_pipeline(inst)
+        if not pipeline:
+            owners_active.add(ec2ops._tags(inst).get("Owner"))
         if inst["State"]["Name"] == "running":
             hours = (now - inst["LaunchTime"]).total_seconds() / 3600
-            if hours >= MAX_HOURS:
+            if pipeline and hours >= PIPELINE_MAX_HOURS:
+                ec2ops.terminate_instance(inst)
+                terminated.append(inst["InstanceId"])
+            elif not pipeline and hours >= MAX_HOURS:
                 ec2ops.stop_instance(inst)
                 stopped.append(inst["InstanceId"])
 
@@ -36,5 +43,5 @@ def handler(event, context):
         except ClientError as e:  # e.g. still attached to a terminating instance
             log.info("SG %s cannot be deleted yet: %s", sg["GroupId"], e.response["Error"]["Code"])
 
-    log.info("stopped=%s deleted_sgs=%s", stopped, deleted)
-    return {"stopped": stopped, "deletedSecurityGroups": deleted}
+    log.info("stopped=%s terminated_pipeline=%s deleted_sgs=%s", stopped, terminated, deleted)
+    return {"stopped": stopped, "terminatedPipeline": terminated, "deletedSecurityGroups": deleted}

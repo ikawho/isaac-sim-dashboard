@@ -1,4 +1,5 @@
-"""Proves with AWS's own policy engine (IAM policy simulator) that a GPU machine reaches only its owner's files.
+"""Proves with AWS's own policy engine (IAM policy simulator) that a GPU machine reaches only its owner's files,
+and a pipeline job machine only its owner's files and its own job's folder.
 
     python3 tests/simulate_policies.py            (needs AWS credentials, e.g. in CloudShell; it creates
                                                   and changes nothing)
@@ -34,6 +35,7 @@ STACK, BUCKET = "isaac-sim-dashboard", "isaac-sim-dashboard-filesbucket-example"
 ALICE = "11111111-2222-3333-4444-555555555555"
 BOB = "99999999-8888-7777-6666-555555555555"
 IID, OTHER_IID = "i-0aaaaaaaaaaaaaaaa", "i-0bbbbbbbbbbbbbbbb"
+JOB, OTHER_JOB = "20261209-091200-ab12", "20261208-150000-cd34"
 B = f"arn:aws:s3:::{BUCKET}"
 FN = f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:{STACK}-credentials"
 
@@ -78,12 +80,20 @@ def role_policies(template, name):
     return [json.dumps(resolve(p["PolicyDocument"])) for p in template["Resources"][name]["Properties"]["Policies"]]
 
 
-def session_policy():
+def _credentials():
     os.environ.update(PROJECT=STACK, FILES_BUCKET=BUCKET, INSTANCE_ROLE_NAME="x", MACHINE_FILES_ROLE_ARN="x",
                       AWS_DEFAULT_REGION=REGION)
     sys.path.insert(0, os.path.join(HERE, "..", "src"))
     import credentials
-    return json.dumps(credentials.session_policy(PARTITION, ALICE, IID))
+    return credentials
+
+
+def session_policy():
+    return json.dumps(_credentials().session_policy(PARTITION, ALICE, IID))
+
+
+def pipeline_session_policy():
+    return json.dumps(_credentials().pipeline_policy(PARTITION, ALICE, JOB))
 
 
 # ---------------------------------------------------------------- checks: (action, resource, context, allowed?)
@@ -118,6 +128,27 @@ FILE_CHECKS = (
        ("s3:GetObject", obj(f"_status/{OTHER_IID}.log"), [], False),
        ("s3:PutObject", f"arn:aws:s3:::other-bucket/users/{ALICE}/x", [], False),
        ("s3:DeleteBucket", B, [], False)]
+    + [(a, obj(f"pipeline/{ALICE}/{JOB}/job.json"), [], False) for a in OBJECT_ACTIONS]   # pipeline jobs: not here
+    + [("s3:ListBucket", B, prefix(f"pipeline/{ALICE}/"), False)]
+)
+# keys of a pipeline job machine running job JOB of ALICE
+PIPELINE_CHECKS = (
+    [("s3:GetObject", obj(f"users/{ALICE}/Labor/video.mp4"), [], True),                # the recordings
+     ("s3:PutObject", obj(f"users/{ALICE}/pipeline/Labor/scene.ply"), [], True),        # the result
+     ("s3:AbortMultipartUpload", obj(f"users/{ALICE}/pipeline/Labor/scene.ply"), [], True),
+     ("s3:PutObject", obj(f"users/{ALICE}/scene.usd"), [], False),                      # no other writes
+     ("s3:DeleteObject", obj(f"users/{ALICE}/Labor/video.mp4"), [], False),
+     ("s3:DeleteObject", obj(f"users/{ALICE}/pipeline/Labor/scene.ply"), [], False)]
+    + [(a, obj(f"pipeline/{ALICE}/{JOB}/output/result.json"), [], True) for a in OBJECT_ACTIONS]
+    + [(a, obj(f"pipeline/{ALICE}/{OTHER_JOB}/job.json"), [], False) for a in OBJECT_ACTIONS]   # another job
+    + [(a, obj(f"pipeline/{BOB}/{JOB}/job.json"), [], False) for a in OBJECT_ACTIONS]
+    + [(a, obj(f"users/{BOB}/Labor/video.mp4"), [], False) for a in OBJECT_ACTIONS]
+    + [("s3:PutObject", obj(f"_status/{IID}.json"), [], False),
+       ("s3:ListBucket", B, prefix(f"users/{ALICE}/Labor/"), True),
+       ("s3:ListBucket", B, prefix(f"pipeline/{ALICE}/{JOB}/cancel"), True),
+       ("s3:ListBucket", B, prefix(f"pipeline/{ALICE}/"), False),
+       ("s3:ListBucket", B, prefix(f"users/{BOB}/"), False),
+       ("s3:ListBucket", B, [], False)]
 )
 INSTANCE_ROLE_CHECKS = (
     [(a, r, c, False) for a, r, c, _ in FILE_CHECKS]                            # no S3 rights at all
@@ -224,7 +255,13 @@ def main():
         failures = simulate(iam, files_role, FILE_CHECKS, boundary=session)
     else:
         failures = analyze(aa, [session], FILE_CHECKS, both=files_role)
-    print(f"\n2) The machine's own instance role (InstanceRole{' + AmazonSSMManagedInstanceCore' if ssm_core else ''})")
+    print(f"\n2) Keys for a pipeline job machine of ALICE, job {JOB} (MachineFilesRole + pipeline session policy)")
+    pipeline_session = pipeline_session_policy()
+    if use_simulator:
+        failures += simulate(iam, files_role, PIPELINE_CHECKS, boundary=pipeline_session)
+    else:
+        failures += analyze(aa, [pipeline_session], PIPELINE_CHECKS, both=files_role)
+    print(f"\n3) The machine's own instance role (InstanceRole{' + AmazonSSMManagedInstanceCore' if ssm_core else ''})")
     if use_simulator:
         failures += simulate(iam, instance_role, INSTANCE_ROLE_CHECKS)
     else:

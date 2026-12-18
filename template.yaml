@@ -36,7 +36,7 @@ Parameters:
     MaxValue: 2000
   MaxSessionHours:
     Type: Number
-    Default: 8
+    Default: 4
     MinValue: 1
     MaxValue: 72
     Description: Running instances are stopped automatically after this many hours (cost protection)
@@ -46,6 +46,19 @@ Parameters:
     Description: >
       Space-separated origins that may embed the dashboard in a frame (e.g. the LMS).
       Empty = only the dashboard itself.
+  PipelineInstanceTypes:
+    Type: String
+    Default: g6e.xlarge,g6e.2xlarge,g6.2xlarge,g5.2xlarge,g6.4xlarge,g5.4xlarge
+    Description: >
+      GPU instance types for the 3D environment pipeline (one machine per job), tried in this order.
+      The pipeline needs an Ampere GPU or newer, so g4dn is not allowed.
+    AllowedPattern: "^(g5|g6|g6e|g7e)\\.[0-9]*x?large(,(g5|g6|g6e|g7e)\\.[0-9]*x?large)*$"
+  PipelineMaxHours:
+    Type: Number
+    Default: 6
+    MinValue: 1
+    MaxValue: 48
+    Description: A pipeline job machine is terminated after this many hours, even if the job hasn't finished
   AmiId:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Default: /aws/service/deeplearning/ami/x86_64/base-oss-nvidia-driver-gpu-ubuntu-22.04/latest/ami-id
@@ -71,6 +84,10 @@ Globals:
         ISAAC_IMAGE: !Ref IsaacSimImage
         USER_POOL_ID: !Ref UserPool
         MAX_SESSION_HOURS: !Ref MaxSessionHours
+        PIPELINE_INSTANCE_TYPES: !Ref PipelineInstanceTypes
+        PIPELINE_MAX_HOURS: !Ref PipelineMaxHours
+        PIPELINE_SECURITY_GROUP: !Ref PipelineSecurityGroup
+        PIPELINE_IMAGE_PREFIX: !Sub "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${AWS::StackName}-umgebung"
 
 Resources:
   # ------------------------------------------------------------------ Network
@@ -181,6 +198,18 @@ Resources:
                 Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-credentials"
                 Condition:
                   Bool: { "lambda:InvokedViaFunctionUrl": "true" }
+        # Pipeline job machines pull the pipeline images. They hold no secrets, so every machine may.
+        - PolicyName: pull-pipeline-images
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"
+              - Effect: Allow
+                Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer, ecr:BatchCheckLayerAvailability]
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${AWS::StackName}-umgebung-*"
 
   # Only CredentialsFunction may use this role, and it always narrows it down with a session policy
   # to one user's folder and one machine's status files. This is the upper limit of those keys.
@@ -204,11 +233,14 @@ Resources:
               - Effect: Allow
                 Action: s3:PutObject
                 Resource: !Sub "${FilesBucket.Arn}/_status/*"
+              - Effect: Allow   # pipeline job machines: their job's folder pipeline/<owner>/<job>/
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:AbortMultipartUpload, s3:ListMultipartUploadParts]
+                Resource: !Sub "${FilesBucket.Arn}/pipeline/*"
               - Effect: Allow
                 Action: s3:ListBucket
                 Resource: !GetAtt FilesBucket.Arn
                 Condition:
-                  StringLike: { "s3:prefix": "users/*" }
+                  StringLike: { "s3:prefix": ["users/*", "pipeline/*"] }
 
   CredentialsFunctionRole:
     Type: AWS::IAM::Role
@@ -267,6 +299,126 @@ Resources:
               Throughput: 500
               Encrypted: true
               DeleteOnTermination: true
+
+  # ------------------------------------------------------------------ 3D environment pipeline
+  # The images of pipeline/ and convert/ are built by PipelineBuild (started by ./isaac.sh up) into
+  # the ECR repositories <stack>-umgebung-{preprocess,colmap,fvdb,convert}. isaac.sh creates those repositories outside
+  # the stack, so the images survive ./isaac.sh down and a new stack can use them right away;
+  # ./isaac.sh delete removes them.
+
+  # Job machines accept no connections; they only reach out (S3, ECR, the credential broker).
+  PipelineSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Pipeline job machines - no inbound access
+      VpcId: !Ref Vpc
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-pipeline" }]
+
+  PipelineBuildLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/codebuild/${AWS::StackName}-pipeline-build"
+      RetentionInDays: 30
+
+  PipelineBuildRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: codebuild.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: build-pipeline-images
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt PipelineBuildLogs.Arn
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"
+              - Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:BatchGetImage
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:InitiateLayerUpload
+                  - ecr:UploadLayerPart
+                  - ecr:CompleteLayerUpload
+                  - ecr:PutImage
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${AWS::StackName}-umgebung-*"
+              - Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion]
+                Resource: !Sub "${FilesBucket.Arn}/_build/pipeline-src.zip"
+              - Effect: Allow
+                Action: [s3:GetBucketAcl, s3:GetBucketLocation]
+                Resource: !GetAtt FilesBucket.Arn
+              # Docker Hub login (stored by ./isaac.sh up with DOCKERHUB_USER; optional)
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/dockerhub/*"
+              - Effect: Allow
+                Action: kms:Decrypt
+                Resource: "*"
+                Condition:
+                  StringEquals: { "kms:ViaService": !Sub "ssm.${AWS::Region}.amazonaws.com" }
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub "${FilesBucket.Arn}/_build/pipeline-image.json"
+
+  # Builds the pipeline's three images with its own scripts/build.sh, and the convert image (PLY -> USD) from
+  # convert/, and pushes them to ECR. ./isaac.sh up uploads pipeline/ (with convert/ inside) as
+  # _build/pipeline-src.zip and starts it with IMAGE_TAG = a hash of both folders, but only when ECR doesn't
+  # have that tag yet.
+  PipelineBuild:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: !Sub "${AWS::StackName}-pipeline-build"
+      ServiceRole: !GetAtt PipelineBuildRole.Arn
+      TimeoutInMinutes: 240
+      Artifacts: { Type: NO_ARTIFACTS }
+      LogsConfig:
+        CloudWatchLogs: { Status: ENABLED, GroupName: !Ref PipelineBuildLogs }
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_LARGE
+        Image: aws/codebuild/standard:7.0
+        PrivilegedMode: true   # needed to run Docker
+        EnvironmentVariables:
+          - { Name: IMAGE_PREFIX, Value: !Sub "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${AWS::StackName}-umgebung" }
+          - { Name: FILES_BUCKET, Value: !Ref FilesBucket }
+          - { Name: IMAGE_TAG, Value: latest }
+          - { Name: DOCKERHUB_PARAM, Value: !Sub "/${AWS::StackName}/dockerhub" }
+      Source:
+        Type: S3
+        Location: !Sub "${FilesBucket}/_build/pipeline-src.zip"
+        BuildSpec: |
+          version: 0.2
+          phases:
+            pre_build:
+              commands:
+                - aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "${IMAGE_PREFIX%%/*}"
+                # The base images come from Docker Hub, which allows only ~10 anonymous downloads per hour per IP
+                # address (CodeBuild shares addresses). With a stored token the limit counts for the account.
+                - |
+                  if DH_USER=$(aws ssm get-parameter --name "$DOCKERHUB_PARAM/user" --query Parameter.Value --output text 2>/dev/null); then
+                    aws ssm get-parameter --name "$DOCKERHUB_PARAM/token" --with-decryption --query Parameter.Value --output text \
+                      | docker login --username "$DH_USER" --password-stdin \
+                      || { echo "Docker Hub login failed - check DOCKERHUB_USER / DOCKERHUB_TOKEN (./isaac.sh up)"; exit 1; }
+                  else
+                    echo "No Docker Hub token - pulling anonymously (may hit Docker Hub's rate limit, see README)"
+                  fi
+            build:
+              commands:
+                # base images come from Docker Hub, which sometimes refuses pulls (rate limit): retry
+                - for i in 1 2 3; do TAG="$IMAGE_TAG" bash scripts/build.sh "$IMAGE_PREFIX" && break; [ "$i" = 3 ] && exit 1; echo "retrying in 2 minutes"; sleep 120; done
+                - for i in 1 2 3; do docker build --quiet -t "$IMAGE_PREFIX-convert:$IMAGE_TAG" convert && break; [ "$i" = 3 ] && exit 1; echo "retrying in 2 minutes"; sleep 120; done
+                - for s in preprocess colmap fvdb convert; do docker push --quiet "$IMAGE_PREFIX-$s:$IMAGE_TAG" || exit 1; done
+                - printf '{"tag":"%s","builtAt":"%s","buildId":"%s"}' "$IMAGE_TAG" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$CODEBUILD_BUILD_ID" | aws s3 cp - "s3://$FILES_BUCKET/_build/pipeline-image.json" --content-type application/json
 
   # ------------------------------------------------------------------ User management (Cognito)
   UserPool:
@@ -548,6 +700,63 @@ Resources:
         DeleteMany: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /files/delete } }
         Move:     { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST,   Path: /files/move } }
 
+  # 3D environment pipeline (src/pipeline.py): starts one GPU machine per job and reports its progress.
+  PipelineFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-pipeline"   # fixed, so it may invoke itself (async launch)
+      Handler: pipeline.handler
+      Timeout: 300
+      Environment:
+        Variables:
+          CREDENTIALS_URL: !GetAtt CredentialsFunctionUrl.FunctionUrl   # written into the machine's script
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0   # a retried launch could start a second machine
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [ec2:DescribeInstances, ec2:DescribeSecurityGroups, ec2:DescribeLaunchTemplateVersions, ec2:RunInstances, ec2:CreateTags]
+              Resource: "*"
+            - Effect: Allow
+              Action: ec2:TerminateInstances
+              Resource: "*"
+              Condition:
+                StringEquals: { "aws:ResourceTag/Project": !Ref AWS::StackName }
+            - Effect: Allow
+              Action: iam:PassRole
+              Resource: !GetAtt InstanceRole.Arn
+            - Effect: Allow
+              Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+              Resource: !Sub "${FilesBucket.Arn}/pipeline/*"
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource:
+                - !Sub "${FilesBucket.Arn}/users/*"
+                - !Sub "${FilesBucket.Arn}/_build/*"
+            - Effect: Allow
+              Action: s3:DeleteObject
+              Resource: !Sub "${FilesBucket.Arn}/_status/*"
+            - Effect: Allow
+              Action: s3:ListBucket
+              Resource: !GetAtt FilesBucket.Arn
+            - Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-pipeline"
+            - Effect: Allow   # whether the image build failed
+              Action: codebuild:BatchGetBuilds
+              Resource: !GetAtt PipelineBuild.Arn
+            - Effect: Allow
+              Action: cognito-idp:AdminGetUser
+              Resource: !GetAtt UserPool.Arn
+      Events:
+        Jobs:     { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET,    Path: /pipeline/jobs } }
+        Start:    { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST,   Path: /pipeline/jobs } }
+        Job:      { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET,    Path: "/pipeline/jobs/{id}" } }
+        Log:      { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET,    Path: "/pipeline/jobs/{id}/log" } }
+        Download: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET,    Path: "/pipeline/jobs/{id}/download-url" } }
+        Cancel:   { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST,   Path: "/pipeline/jobs/{id}/cancel" } }
+        Delete:   { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: DELETE, Path: "/pipeline/jobs/{id}" } }
+
   # Gives each GPU machine short-lived S3 keys for its owner's folder only (src/credentials.py).
   # Called by the machine with a request signed by its instance role (AWS_IAM), not via the API.
   CredentialsFunction:
@@ -618,7 +827,7 @@ Resources:
               Action: [ec2:DescribeInstances, ec2:DescribeSecurityGroups]
               Resource: "*"
             - Effect: Allow
-              Action: [ec2:StopInstances, ec2:DeleteSecurityGroup]
+              Action: [ec2:StopInstances, ec2:TerminateInstances, ec2:DeleteSecurityGroup]
               Resource: "*"
               Condition:
                 StringEquals: { "aws:ResourceTag/Project": !Ref AWS::StackName }
@@ -648,3 +857,7 @@ Outputs:
     Value: !Ref FilesBucket
   DistributionId:
     Value: !Ref Distribution
+  PipelineBuildProject:
+    Value: !Ref PipelineBuild
+  PipelineImagePrefix:
+    Value: !Sub "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${AWS::StackName}-umgebung"

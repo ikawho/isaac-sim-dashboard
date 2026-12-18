@@ -1,0 +1,28 @@
+{
+  "contract": "umgebung.input/v1",
+  "project_id": "beispielprojekt",
+  "job_id": "job-2026-12-07-003",
+  "capture_type": "photos",
+  "media": [
+    {
+      "path": "media/IMG_4100.HEIC",
+      "kind": "image",
+      "projection": "perspective"
+    },
+    {
+      "path": "media/IMG_4101.HEIC",
+      "kind": "image",
+      "projection": "perspective"
+    },
+    {
+      "path": "media/IMG_4102.HEIC",
+      "kind": "image",
+      "projection": "perspective"
+    },
+    {
+      "path": "media/IMG_4103.JPG",
+      "kind": "image",
+      "projection": "perspective"
+    }
+  ]
+}

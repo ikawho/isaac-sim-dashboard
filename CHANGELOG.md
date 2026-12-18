@@ -2,6 +2,44 @@
 
 All notable changes to Isaac Sim Dashboard. Newest version first.
 
+## v2.0 — 2026-12-18
+
+A new **Pipeline** tab turns videos, photos or 360° shots of a real room into a 3D environment (a Gaussian splat as `scene.ply` and/or `scene.usd` for Isaac Sim) with the pipeline in `pipeline/`. Each job runs on its own GPU machine, and the result lands in **My files** and so in Isaac Sim's `/workspace`. Machines are now stopped after 4 hours by default instead of 8.
+
+**Updating from v1.3:** no machines need to be recreated. The first build of the pipeline images takes about 30–60 minutes (see **Upgrading from v1.3** below).
+
+### Added
+
+- **Pipeline tab** between **Workspace** and **Admin**, in German and English:
+  - **New 3D environment:** pick a folder of **My files** with recordings (videos MP4/MOV/M4V/MKV, photos JPG/PNG/HEIC, subfolders included), the type of recordings (automatic, normal camera, 360° camera), the quality (**Standard**, 60,000 training steps, or **Quick test**, 15,000), the output file (**PLY and USD**, **USD (for Isaac Sim)** or **PLY (Gaussian splat)**) and a name. Tips for good recordings below the form.
+  - **My jobs:** status, a progress bar with the step (1–4) and the time left in the step, the pipeline's latest message, warnings, and for a failed job the pipeline's error with its hint. Updated every 15 seconds while a job runs.
+  - **Cancel** and **Delete** use the two-click confirmation, no browser pop-ups. **Download scene.ply** / **Download scene.usd** and **Machine log** per job.
+  - The result is copied to **My files** under `pipeline/<name>/`: `scene.ply` and `sparse_points.ply`, `scene.usd`, or all three, as chosen. A finished job with USD shows where to open it in Isaac Sim.
+  - One job per user at a time.
+- **One GPU machine per job** (`src/pipeline.py`, `src/pipeline_userdata.sh`). It is found with the same capacity search over types and zones as the Isaac Sim machines, accepts no inbound connections, checks that the NVIDIA driver is 575 or newer, pulls the pipeline images, runs the three stages like the pipeline's own `scripts/run_job.sh`, copies progress, log and result to `pipeline/<owner>/<job>/` every 15 seconds, and deletes itself at the end.
+- **USD for Isaac Sim** (`convert/`): after the pipeline, a small converter image turns `scene.ply` into `scene.usd` in about a minute, without a GPU. The file holds one OpenUSD `ParticleField3DGaussianSplat` prim (`/World/Scene`, +Z up), which Isaac Sim 6.0 and newer renders natively. If the conversion fails or is cancelled, the job still succeeds and saves the PLY files instead, with a warning.
+- **Pipeline images built in your account.** A CodeBuild project builds the images into four ECR repositories (`<stack name>-umgebung-preprocess`, `-colmap`, `-fvdb` and `-convert`, each keeping its 3 newest images). `./isaac.sh up` creates the repositories outside the stack, uploads `pipeline/` and `convert/` and starts a build when ECR has no images of their current state (the image tag is a hash of the files that go into the images), without waiting for it. The first build takes about 30–60 minutes; until then the tab says the pipeline is being set up.
+- **`./isaac.sh delete`:** like `down`, and also deletes the four ECR repositories with the pipeline images. `down` keeps them (about 2 USD per month), so a new stack with the same name reuses them and the Pipeline tab works right away, without another 30–60 minute build.
+- **Docker Hub token for the image build:** `DOCKERHUB_USER=<name> ./isaac.sh up` asks for a Docker Hub access token, checks it with Docker Hub and stores it encrypted in SSM Parameter Store (`/<stack name>/dockerhub/`). The build logs in with it, because Docker Hub allows only about 10 anonymous downloads per hour per IP address and CodeBuild shares its addresses, so anonymous builds can fail with `429 Too Many Requests`. Without a token the build runs anonymously and `up` warns. `./isaac.sh down` deletes the token.
+- New settings: `PIPELINE_INSTANCE_TYPES` (default `g6e.xlarge,g6e.2xlarge,g6.2xlarge,g5.2xlarge,g6.4xlarge,g5.4xlarge`; no `g4dn`, the pipeline needs an Ampere GPU or newer) and `PIPELINE_MAX_HOURS` (default 6): a job machine is deleted after this time even if the job hasn't finished.
+- API: `/pipeline/jobs` and `/pipeline/jobs/{id}` with `/log`, `/download-url`, `/cancel` and `DELETE` (see API.md).
+
+### Changed
+
+- **Credential broker:** a pipeline job machine (tags `Role=pipeline`, `PipelineJob=<job>`) gets keys that can read its owner's files, write only to `users/<owner>/pipeline/` (no deleting) and use its own job's folder `pipeline/<owner>/<job>/`. `MachineFilesRole` allows `pipeline/*` as the upper limit; the keys of Isaac Sim machines are unchanged and can't reach `pipeline/`.
+- `InstanceRole` may pull the pipeline images from ECR.
+- **Admin tab:** the machine list also shows pipeline job machines, marked "Pipeline". They can only be deleted, not stopped. Deleting a user also deletes their pipeline jobs and a running job machine.
+- **Auto-stop:** deletes pipeline job machines after `PIPELINE_MAX_HOURS`; Isaac Sim machines are stopped after `MAX_SESSION_HOURS` as before.
+- **Auto-stop default is 4 hours** (`MaxSessionHours`, was 8) for new installs, because a forgotten GPU machine costs about 1–3 USD per hour. An update keeps the stack's current value; to change it, run `MAX_SESSION_HOURS=<hours> ./isaac.sh up`.
+- `./isaac.sh down` also stops running image builds and deletes the stored Docker Hub token. It keeps the pipeline images in ECR and says so; `./isaac.sh delete` removes them.
+- Tests: `tests/test_pipeline.py` (offline, with moto), pipeline cases in `tests/test_credentials.py`, and a pipeline section in `tests/simulate_policies.py`. `convert/test_ply_to_usd.py` checks the USD converter.
+
+### Upgrading from v1.3
+
+1. Download `isaac-sim-dashboard.zip` from the v2.0 release, replace the old folder in CloudShell and run `./isaac.sh up`. To build the pipeline images with a Docker Hub token (recommended), run `DOCKERHUB_USER=<name> ./isaac.sh up` instead. Users, files and machines are kept, and Isaac Sim machines don't have to be recreated.
+2. `up` starts the first build of the pipeline images and doesn't wait for it. It takes about 30–60 minutes; until then the Pipeline tab says the pipeline is being set up.
+3. Reload the dashboard (Ctrl+Shift+R) so the browser loads the new files.
+
 ## v1.3 — 2026-12-03
 
 Users can manage folders in **My files**, which now stays in sync with Isaac Sim's `/workspace` in both directions every 30 seconds. Each GPU machine can now reach only its owner's files. Also new: a light/dark theme switch, a clearer invitation email with a registration code, and `./isaac.sh down` removes everything the dashboard left in the account.

@@ -1,0 +1,43 @@
+{
+  "contract": "umgebung.output/v1",
+  "project_id": "beispielprojekt",
+  "job_id": "job-2026-12-07-005",
+  "status": "failed",
+  "started_at": "2026-12-07T10:02:11Z",
+  "finished_at": "2026-12-07T10:09:40Z",
+  "duration_seconds": 449.2,
+  "error": {
+    "category": "technical",
+    "code": "GPU_OUT_OF_MEMORY",
+    "stage": "fvdb",
+    "message": "Der GPU-Speicher reicht nicht aus.",
+    "hint": "Größere GPU wählen oder options.training.train_max_long_side verringern.",
+    "details": {}
+  },
+  "warnings": [],
+  "artifacts": {},
+  "coordinate_system": null,
+  "metrics": {
+    "media_files": 1,
+    "videos": 1,
+    "videos_360": 0,
+    "photos": 0,
+    "photos_360": 0,
+    "frames_selected": 324,
+    "frames_rejected_blur": 110,
+    "capture_positions": 214,
+    "images_for_sfm": 214
+  },
+  "versions": {
+    "pipeline": "1.1.0",
+    "opencv": "5.1.0",
+    "colmap": "4.2.0.dev0",
+    "colmap_commit": "fff58c7",
+    "pycolmap": "4.2.0"
+  },
+  "reports": {
+    "preprocess": "reports/preprocess.json",
+    "colmap": "reports/colmap.json",
+    "fvdb": "reports/fvdb.json"
+  }
+}

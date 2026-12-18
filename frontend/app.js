@@ -215,7 +215,7 @@
   const stateText = (st) => (STATES.includes(st) ? t(`state.${st}`) : st);
   let pollTimer;
   let lastInstance = null;   // last status, re-rendered when the language changes
-  let maxHours = 8;          // auto-stop limit shown in the help text
+  let maxHours = 4;          // auto-stop limit shown in the help text
 
   // s.detail, s.lastError and search.detail come from the server and stay English
   function renderInstance(s) {
@@ -752,6 +752,200 @@
     upload(items, dirs);
   });
 
+  // ------------------------------------------------------------ Pipeline (3D environment from recordings)
+  // Each job runs on its own GPU machine (src/pipeline.py). Messages, hints and warnings written by the
+  // pipeline itself are German, as it writes them; the machine's own status details are English.
+  const MEDIA_EXT = /\.(mp4|mov|m4v|mkv|jpe?g|png|heic|heif)$/i;
+  const PL_ACTIVE = ["starting", "running", "cancelling"];
+  const PL_PILL = { starting: "busy", running: "busy", cancelling: "busy", succeeded: "ok", failed: "err" };
+  const PL_NAME = /^[\p{L}\p{N}_][\p{L}\p{N}_ .-]{0,63}$/u;
+  let plData = null, plTimer, plNameTouched = false;
+  const plLogs = new Map();   // job id -> log text, for the logs that are open
+
+  async function loadPipeline() {
+    clearTimeout(plTimer);
+    try {
+      const [data] = await Promise.all([api("GET", "/pipeline/jobs"), loadFiles()]);
+      plData = data;
+      await Promise.all([...plLogs.keys()].map(loadJobLog));
+      renderPipeline();
+    } catch (e) { toast(e.message, true); }
+    const busyNow = plData && (plData.setup.building || plData.jobs.some((j) => PL_ACTIVE.includes(j.status)));
+    if (busyNow && !$("view-pipeline").hidden) plTimer = setTimeout(loadPipeline, 15000);
+  }
+
+  function plFolders() {
+    if (!listing) return [];
+    return listing.folders.map((path) => {
+      const media = listing.files.filter((f) => f.name.startsWith(path) && MEDIA_EXT.test(f.name));
+      return { path, count: media.length, size: media.reduce((a, f) => a + f.size, 0) };
+    }).filter((f) => f.count > 0 && !f.path.startsWith("pipeline/"));
+  }
+
+  function renderPipeline() {
+    if (!plData) return;
+    const { setup, jobs } = plData;
+    const running = jobs.some((j) => PL_ACTIVE.includes(j.status));
+    const note = !setup.ready ? t(setup.building ? "pl.setupBuilding" : setup.buildFailed ? "pl.setupFailed" : "pl.setupMissing")
+      : running ? t("pl.oneJob") : "";
+    $("pl-setup").textContent = note;
+    $("pl-setup").hidden = !note;
+
+    const sel = $("pl-folder"), keep = sel.value, folders = plFolders();
+    const options = folders.map((f) => [f.path,
+      `/workspace/${f.path}  (${t(f.count === 1 ? "pl.mediaOne" : "pl.media", { count: num(f.count, 0) })}, ${fmtSize(f.size)})`]);
+    if (!folders.length) options.push(["", t("pl.noFolder")]);
+    const sig = JSON.stringify(options);
+    if (sel.dataset.sig !== sig) {   // rebuilt only when changed, so an open dropdown stays open
+      sel.dataset.sig = sig;
+      sel.replaceChildren(...options.map(([value, textContent]) => el("option", { value, textContent })));
+      if (folders.some((f) => f.path === keep)) sel.value = keep;
+    }
+    $("pl-folder-info").textContent = folders.length ? t("pl.folderHint") : t("pl.noFolderHint");
+    if (!plNameTouched) $("pl-name").value = sel.value ? baseName(sel.value) : "";
+    renderResultHint();
+    $("pl-start").disabled = !setup.ready || running || !folders.length;
+
+    // not while a "click again" button is armed: the refresh would undo the first click
+    if (!$("pl-list").querySelector("[data-armed]")) $("pl-list").replaceChildren(...jobs.map(jobItem));
+    $("pl-empty").hidden = jobs.length > 0;
+  }
+
+  function renderResultHint() {
+    const name = $("pl-name").value.trim();
+    $("pl-result-hint").textContent = name ? t("pl.resultHint", { path: `/workspace/pipeline/${name}/` }) : "";
+  }
+
+  const tOr = (key, fallback) => { const s = t(key); return s === key ? fallback : s; };   // text or the server's own
+  const fmtMinutes = (s) => (s < 90 ? t("pl.lessMinute") : t("pl.minutes", { n: num(Math.round(s / 60), 0) }));
+
+  const PL_OUTPUT = { ply: "PLY", usd: "USD", both: "PLY + USD" };
+  const PL_LATE = ["converting", "uploading", "done"];   // the machine's own steps after the pipeline
+
+  function jobItem(j) {
+    const active = PL_ACTIVE.includes(j.status);
+    const files = j.files || ["scene.ply"];
+    const kids = [
+      el("div", { className: "pl-job-head" },
+        el("strong", { className: "pl-job-name", textContent: j.name }),
+        el("span", { className: `pill ${PL_PILL[j.status] || ""}`, textContent: t(`pl.status.${j.status}`) }),
+        el("span", { className: "muted pl-when", textContent: j.created ? fmtDate(j.created) : "" })),
+      el("p", { className: "muted pl-meta", textContent: t("pl.meta", {
+        folder: `/workspace/${j.folder}`, media: t(j.mediaCount === 1 ? "pl.mediaOne" : "pl.media", { count: num(j.mediaCount || 0, 0) }),
+        quality: t(j.quality === "quick" ? "pl.qualQuickShort" : "pl.qualStandardShort"),
+        output: PL_OUTPUT[j.output] || PL_OUTPUT.ply }) + (j.instanceType ? ` · ${j.instanceType}` : "") }),
+    ];
+    if (active) {
+      // after the pipeline (USD conversion, saving) its last progress line would say "step 4 of 4, 100 %"
+      const late = PL_LATE.includes(j.phase);
+      const progress = late ? null : j.progress;
+      const pct = progress != null ? Math.round(progress * 100) : 0;
+      const bar = el("span");
+      bar.style.width = `${pct}%`;
+      const step = j.stepKey && !late ? t("pl.step", { n: j.stepNumber || "?", name: tOr(`pl.stepName.${j.stepKey}`, j.step || j.stepKey) })
+        : tOr(`pl.phase.${j.phase || "starting"}`, j.phase);
+      kids.push(
+        el("div", { className: `pl-bar${progress == null ? " idle" : ""}`, role: "progressbar",
+          ariaValueMin: 0, ariaValueMax: 100, ariaValueNow: pct }, bar),
+        el("p", { className: "pl-step" },
+          el("span", { textContent: j.status === "cancelling" ? t("pl.cancelling") : step }),
+          el("span", { className: "muted", textContent: [progress != null ? `${pct} %` : "",
+            j.eta && !late ? t("pl.eta", { time: fmtMinutes(j.eta) }) : ""].filter(Boolean).join(" · ") })),
+        el("p", { className: "muted pl-msg", textContent: (late ? j.detail : j.message || j.detail) || "" }));
+    }
+    if (j.status === "succeeded") {
+      const m = j.metrics || {};
+      const facts = [j.durationSeconds ? t("pl.took", { time: fmtMinutes(j.durationSeconds) }) : "",
+        m.registered_images != null && m.images_for_sfm ? t("pl.registered", { n: num(m.registered_images, 0), of: num(m.images_for_sfm, 0) }) : "",
+        m.gaussians ? t("pl.gaussians", { n: num(m.gaussians / 1e6, 1) }) : ""].filter(Boolean);
+      kids.push(el("p", { className: "pl-result", innerHTML: t("pl.resultIn", { path: escapeHtml(`/workspace/${j.resultFolder}`) }) }));
+      if (files.includes("scene.usd")) {
+        kids.push(el("p", { className: "muted pl-meta", innerHTML: t("pl.openInIsaac", { path: escapeHtml(`/workspace/${j.resultFolder}scene.usd`) }) }));
+      }
+      if (facts.length) kids.push(el("p", { className: "muted pl-meta", textContent: facts.join(" · ") }));
+    }
+    if (j.error) {
+      kids.push(el("div", { className: "pl-error" },
+        el("strong", { textContent: j.error.message || t("pl.status.failed") }),
+        j.error.hint ? el("p", { textContent: j.error.hint }) : "",
+        j.error.code ? el("code", { textContent: j.error.code }) : ""));
+    }
+    if (j.warnings && j.warnings.length) {
+      kids.push(el("ul", { className: "pl-warnings" }, ...j.warnings.map((w) => el("li", { textContent: tOr(`pl.warn.${w.code}`, w.message || w.code) }))));
+    }
+    const actions = el("div", { className: "pl-actions" });
+    if (active && j.status !== "cancelling") {
+      actions.append(el("button", { className: "btn small", type: "button", textContent: t("pl.cancel"),
+        onclick: (e) => confirmClick(e.currentTarget, () => jobAction("POST", j, "/cancel", "pl.cancelSent"), t("pl.cancelHint"), t("pl.cancelConfirm")) }));
+    }
+    if (j.status === "succeeded") {
+      for (const [file, label] of [["scene.ply", "pl.download"], ["scene.usd", "pl.downloadUsd"]]) {
+        if (!files.includes(file)) continue;
+        actions.append(el("button", { className: "btn small", type: "button", textContent: t(label),
+          onclick: (e) => busy(e.currentTarget, () => jobDownload(j, file)) }));
+      }
+    }
+    if (!active) {
+      actions.append(el("button", { className: "btn small ghost danger", type: "button", textContent: t("pl.delete"),
+        onclick: (e) => confirmClick(e.currentTarget, () => jobAction("DELETE", j, "", "pl.deleted"), t("pl.deleteHint")) }));
+    }
+    kids.push(actions);
+    const log = el("details", { className: "bootlog", open: plLogs.has(j.id) },
+      el("summary", { textContent: t("pl.log") }),
+      el("pre", { textContent: plLogs.get(j.id) || t("log.loading") }));
+    log.ontoggle = async () => {
+      if (!log.open) { plLogs.delete(j.id); return; }
+      if (plLogs.has(j.id)) return;
+      plLogs.set(j.id, "");
+      await loadJobLog(j.id);
+      log.querySelector("pre").textContent = plLogs.get(j.id) || t("pl.logEmpty");
+    };
+    kids.push(log);
+    return el("li", { className: `pl-job ${j.status}` }, ...kids);
+  }
+
+  const escapeHtml = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+  async function loadJobLog(id) {
+    try {
+      const { log } = await api("GET", `/pipeline/jobs/${id}/log`);
+      plLogs.set(id, log || t("pl.logEmpty"));
+    } catch (e) { plLogs.set(id, e.message); }
+  }
+
+  async function jobAction(method, j, suffix, doneKey) {
+    try {
+      await api(method, `/pipeline/jobs/${j.id}${suffix}`);
+      if (method === "DELETE") plLogs.delete(j.id);
+      toast(t(doneKey));
+    } catch (e) { toast(e.message, true); }
+    loadPipeline();
+  }
+
+  async function jobDownload(j, file) {
+    const { url } = await api("GET", `/pipeline/jobs/${j.id}/download-url?file=${encodeURIComponent(file)}`);
+    const a = el("a", { href: url, download: file });
+    document.body.append(a);
+    a.click();
+    a.remove();
+  }
+
+  $("pl-folder").onchange = () => { if (!plNameTouched) $("pl-name").value = baseName($("pl-folder").value); renderResultHint(); };
+  $("pl-name").oninput = () => { plNameTouched = $("pl-name").value.trim() !== ""; renderResultHint(); };
+  $("pl-refresh").onclick = (e) => busy(e.currentTarget, loadPipeline);
+  $("pl-form").onsubmit = (e) => {
+    e.preventDefault();
+    const name = $("pl-name").value.trim();
+    if (!PL_NAME.test(name)) { toast(t("pl.badName"), true); return; }
+    busy($("pl-start"), async () => {
+      await api("POST", "/pipeline/jobs", { folder: $("pl-folder").value, name,
+        projection: $("pl-projection").value, quality: $("pl-quality").value, output: $("pl-output").value });
+      toast(t("pl.started"));
+      plNameTouched = false;
+      await loadPipeline();
+    }).then(renderPipeline);   // busy() enables the button again; a running job disables it
+  };
+
   // ------------------------------------------------------------ Admin
   const INST_PILL = { running: "ok", pending: "busy", stopping: "busy" };
 
@@ -775,11 +969,11 @@
         el("td", { className: "name", textContent: i.ownerEmail || i.owner }),
         el("td", {}, el("span", { className: `pill ${INST_PILL[i.state] || ""}`,
           textContent: stateText(i.state) + (i.phase && i.phase !== "ready" ? ` (${i.phase})` : "") })),
-        el("td", { textContent: i.instanceType }),
+        el("td", { textContent: i.role === "pipeline" ? `${i.instanceType} · ${t("nav.pipeline")}` : i.instanceType }),
         el("td", { className: "num", textContent: i.runningHours != null ? i.runningHours.toLocaleString(i18n.locale()) : "–" }),
         el("td", {}, el("code", { textContent: i.publicIp || "–" })),
         el("td", { className: "row-actions" },
-          i.state === "running" ? el("button", { className: "link", textContent: t("admin.stop"), onclick: () => instAction(i.instanceId, "stop") }) : "",
+          i.state === "running" && i.role !== "pipeline" ? el("button", { className: "link", textContent: t("admin.stop"), onclick: () => instAction(i.instanceId, "stop") }) : "",
           el("button", { className: "link danger", textContent: t("admin.delete"), onclick: (e) => confirmClick(e.currentTarget, () => instAction(i.instanceId, "terminate"),
             t("admin.machineHint")) })),
       )));
@@ -815,8 +1009,11 @@
     document.querySelectorAll(".tab").forEach((x) => x.setAttribute("aria-selected", x === tab));
     const v = tab.dataset.view;
     $("view-workspace").hidden = v !== "workspace";
+    $("view-pipeline").hidden = v !== "pipeline";
     $("view-admin").hidden = v !== "admin";
     if (v === "admin") loadAdmin();
+    if (v === "pipeline") loadPipeline();
+    else clearTimeout(plTimer);
   }));
 
   // ------------------------------------------------------------ Theme
@@ -843,6 +1040,7 @@
     if (listing) renderFiles();
     if ($("m-log").open) loadLog();
     if (!$("view-admin").hidden) loadAdmin();
+    if (plData) renderPipeline();
   }
   i18n.onChange = applyLanguage;
   i18n.applyStatic({ max: maxHours });

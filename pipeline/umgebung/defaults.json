@@ -1,0 +1,77 @@
+{
+  "preprocess": {
+    "max_image_size": 3200,
+    "jpeg_quality": 95,
+    "min_images": 20,
+    "min_long_side": 1280,
+    "min_video_seconds": 2.0,
+    "tonemap_hdr": true,
+    "video": {
+      "select_fps": 2.0,
+      "candidates_per_window": 4,
+      "max_frames": 400
+    },
+    "video_360": {
+      "select_fps": 1.0,
+      "candidates_per_window": 4,
+      "max_frames": 300
+    },
+    "blur": {
+      "enabled": true,
+      "relative_threshold": 0.4,
+      "neighborhood": 5,
+      "absolute_min": 0.0,
+      "measure_long_side": 1024,
+      "min_group_size": 5
+    },
+    "panorama": {
+      "min_width": 3840,
+      "max_width": 7680,
+      "image_faces": [
+        "front",
+        "right",
+        "back",
+        "left",
+        "up",
+        "down"
+      ],
+      "video_faces": [
+        "front",
+        "right",
+        "back",
+        "left",
+        "up"
+      ],
+      "fov_deg": 90.0,
+      "max_view_size": 2048
+    }
+  },
+  "colmap": {
+    "use_gpu": "auto",
+    "camera_model": "OPENCV",
+    "max_num_features": 8192,
+    "matcher": "auto",
+    "exhaustive_max_images": 400,
+    "sequential_overlap": 12,
+    "loop_detection": true,
+    "mapper": "auto",
+    "global_mapper_min_images": 1000,
+    "min_registered_images": 20,
+    "min_registered_ratio": 0.5,
+    "warn_registered_ratio": 0.8,
+    "align_up": true
+  },
+  "training": {
+    "device": "cuda:0",
+    "train_max_long_side": 1600,
+    "max_epochs": 200,
+    "min_epochs": 30,
+    "step_budget": 60000,
+    "sh_degree": 3,
+    "optimizer": "classic",
+    "max_gaussians": -1,
+    "normalization_type": "none",
+    "min_points_per_image": 5,
+    "save_checkpoint": true
+  }
+}

@@ -1,0 +1,5 @@
+# Pinned versions for the convert image (convert/Dockerfile). usd-core 26.3 is the first OpenUSD release with
+# the ParticleField3DGaussianSplat schema that Isaac Sim 6 renders; a newer usd-core may write files that an
+# older Isaac Sim can't read, so change it only together with a test in Isaac Sim.
+usd-core==26.3
+numpy==2.4.6
